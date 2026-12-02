@@ -1,6 +1,6 @@
 # KTP-ReHLDS
 
-**Version 3.22.0.931** | Custom ReHLDS fork for KTP competitive Day of Defeat infrastructure
+Custom ReHLDS fork for KTP competitive Day of Defeat infrastructure
 
 A specialized fork of [ReHLDS](https://github.com/rehlds/rehlds) that enables advanced competitive match features through engine-level pause control, real-time HUD updates during pause, and selective subsystem operation.
 
@@ -67,7 +67,7 @@ Works with `pausable 0` - standard engine pause disabled, only KTP pause system 
 
 ### Real-Time HUD Updates During Pause
 
-**Engine Hook: `SV_UpdatePausedHUD()`** - called every frame during pause (~60-1000 Hz). Allows plugins to update HUD with live countdown timers, unpause countdowns, and warnings.
+**Engine Hook: `SV_UpdatePausedHUD()`** - called every frame during pause, so at the server's tick rate. Allows plugins to update HUD with live countdown timers, unpause countdowns, and warnings.
 
 ### Frame Profiling (v3.22.0.904+)
 
@@ -155,6 +155,9 @@ Hookchains added for KTPAMXX/DODX extension mode compatibility (no Metamod):
 | `PF_TraceLine` | TraceLine interception | DODX `TraceLine_Post` |
 | `PF_SetClientKeyValue` | Client key/value changes | DODX `SetClientKeyValue` |
 | `SV_PlayerRunPreThink` | Player PreThink loop | DODX stats tracking |
+
+The engine also provides `PF_setmodel_I` and `PF_SetClientKeyValue`, but neither KTPAMXX nor DODX
+registers them on `main`; the rows above are what they were added for.
 
 ### RCON Shutdown Refused (v3.22.0.931+)
 
@@ -344,7 +347,7 @@ pausable 0
 ```
 addons/ktpamx/dlls/ktpamx_i386.so
 ```
-Each line resolves relative to the game directory (`sys_dll.cpp:1123`). If the
+Each line resolves relative to the game directory (`LoadExtensionDLLs` in `sys_dll.cpp`). If the
 file is missing the loader returns silently and the server runs as vanilla
 HLDS — verify with the `ktp_extension_loaded` cvar rather than assuming.
 
@@ -369,12 +372,12 @@ Check modules loaded: `amxx modules` in server console.
 
 ## Version Information
 
-- **Current Version**: 3.22.0.931 (2026-08)
+Each release is in [CHANGELOG.md](CHANGELOG.md); the banner is generated from the commit count
+(see Verify Installation), and what the fleet runs is tracked outside this repo by md5.
+
 - **Based on**: ReHLDS 3.14.0.857 (upstream)
 - **Platform**: Visual Studio 2022 (v143) / GCC 4.9.2+ / Clang 6.0+
 - **Compatible with**: KTP-ReAPI 5.29.0.362-ktp+, KTPAMXX 2.7.21+ (`KTP_ExtensionShutdown` requires 2.7.21+; on older KTPAMXX the .928/.929 shutdown-safety work is inert)
-
-See [CHANGELOG.md](CHANGELOG.md) for full version history.
 
 ---
 
@@ -382,7 +385,7 @@ See [CHANGELOG.md](CHANGELOG.md) for full version history.
 
 **KTP Stack:**
 - [KTPAMXX](https://github.com/afraznein/KTPAMXX) - AMX Mod X fork (loaded as extension)
-- [KTP-ReAPI](https://github.com/afraznein/KTPReAPI) - ReAPI fork (engine bridge)
+- [KTP-ReAPI](https://github.com/afraznein/KTP-ReAPI) - ReAPI fork (engine bridge)
 - [KTPMatchHandler](https://github.com/afraznein/KTPMatchHandler) - Match management (primary consumer)
 - [KTPAdminAudit](https://github.com/afraznein/KTPAdminAudit) - RCON audit logging
 
