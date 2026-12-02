@@ -705,12 +705,14 @@ void EXT_FUNC CRehldsServerData::SetActive(bool state)
 
 bool EXT_FUNC CRehldsServerData::IsPaused()
 {
-	return g_psv.paused != FALSE;
+	return SV_KtpIsPaused() != FALSE;
 }
 
 void EXT_FUNC CRehldsServerData::SetPaused(bool state)
 {
 	g_psv.paused = state ? TRUE : FALSE;
+	// KTP: an explicit change survives the end of a paused frame, as SetServerPause's does.
+	g_ktp_temporary_unpause = 0;
 }
 
 int EXT_FUNC CRehldsServerData::GetLastIndexCheckInPVS()

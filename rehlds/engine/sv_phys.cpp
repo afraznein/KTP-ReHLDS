@@ -2233,12 +2233,8 @@ void SV_Physics()
 		ktp_t0 = now;
 	}
 
-	// KTP 3.22.0.922: hoist hot-loop values. `gGlobalVariables.force_retouch`
-	// is a float counter that's ~always zero during normal frames (only set
-	// transiently during level transitions); branching on a bool local avoids
-	// a global-float load + compare per entity. `g_psvs.maxclients` is fixed
-	// for the duration of the server run — no reason to re-read per iteration.
-	const bool ktp_force_retouch = gGlobalVariables.force_retouch != 0.0f;
+	// KTP: maxclients is fixed for the server run. force_retouch is NOT hoisted:
+	// a think in this loop can raise it, and the rest of the loop must see that.
 	const int ktp_maxclients = g_psvs.maxclients;
 
 	// treat each object in turn
@@ -2248,7 +2244,7 @@ void SV_Physics()
 		if (ent->free)
 			continue;
 
-		if (ktp_force_retouch)
+		if (gGlobalVariables.force_retouch != 0.0f)
 		{
 			// force retouch even for stationary
 			SV_LinkEdict(ent, TRUE);

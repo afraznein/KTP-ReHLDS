@@ -517,6 +517,7 @@ void SV_EndRedirect(void);
 void SV_BeginRedirect(redirect_t rd, netadr_t *addr);
 void SV_ResetRcon_f(void);
 void SV_AddFailedRcon(netadr_t *adr);
+qboolean SV_RconFailureAuditAllowed(netadr_t *adr, uint32 *suppressed);
 qboolean SV_CheckRconFailure(netadr_t *adr);
 int SV_Rcon_Validate(void);
 void SV_Rcon(netadr_t *net_from_);
@@ -573,6 +574,9 @@ void SV_WriteVoiceCodec_internal(sizebuf_t *pBuf);
 void SV_CreateBaseline(void);
 void SV_BroadcastCommand(char *fmt, ...);
 void SV_BroadcastPauseState(qboolean paused);  // KTP: Respects ktp_silent_pause cvar
+extern int g_ktp_temporary_unpause;
+qboolean SV_KtpIsPaused(void);
+qboolean SV_KtpSpawnNeedsPauseNotice(void);
 void SV_BuildReconnect(sizebuf_t *msg);
 NOXREF void SV_ReconnectAllClients(void);
 void SetCStrikeFlags(void);

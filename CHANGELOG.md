@@ -8,6 +8,66 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
 
 ## [Unreleased]
 
+### Fixed
+
+- **A paused frame no longer sends to a client every frame while its reliable message is unacked.**
+  `SV_SendClientMessages` forced a send during the temporary unpause whenever
+  `netchan.message.cursize > 0` and reset `netchan.cleartime` to bypass the rate limit. But
+  `Netchan_Transmit` moves the message out only once the previous reliable is acked, so for about
+  one round trip after every chat line or pause-HUD announcement each client (the HLTV proxy
+  included) got a datagram on every server frame with its `rate` ignored. Both arms are gone, so
+  the send path is upstream's again: `next_messagetime` delivers chat during a pause within one
+  update interval. Upstream code touched: the two KTP blocks in `SV_SendClientMessages` are removed.
+- **`IRehldsServerData::IsPaused()` answers true inside a paused frame**, including in the
+  `SV_UpdatePausedHUD` hook and the send path, where `g_psv.paused` is cleared for the body of
+  the frame. It now reads `g_psv.paused || g_ktp_temporary_unpause` (`SV_KtpIsPaused`).
+  **`SetPaused()` now clears the temporary-unpause flag** the way `SetServerPause` does, so a
+  `SetPaused(false)` made during a paused frame is no longer undone at frame end. Nothing calls
+  either today.
+- **A retouch raised during the physics entity loop is applied again.** `SV_Physics` hoisted
+  `gGlobalVariables.force_retouch` into a local before the loop, so a think that enabled a trigger
+  (`force_retouch++`) relinked nothing for the rest of the loop, and the counter was then
+  decremented to 0, losing the retouch. The global is read per entity again, as upstream does.
+- **The `+m` dirty marker catches staged and new files.** `appversion.sh` and `appversion.bat`
+  used `git ls-files -m`, which sees only working-tree edits against the index, so a build with
+  `git add`ed or new files was stamped as the clean commit. Both now use
+  `git status --porcelain --untracked-files=normal` (with `--no-optional-locks`, so the version
+  step never takes the index lock).
+
+### Added
+
+- **The boot banner prints the commit.** `Version: <APP_VERSION> (<date>) commit <sha>`, so
+  `console.log` records which commit started next to the md5 check.
+- **A client that spawns during a pause is told the server is paused, if the others were.**
+  `SV_WriteSpawn` writes `svc_setpause 1` into the spawning client's signon when the server is
+  paused and the last pause notice actually sent to clients was a pause
+  (`SV_KtpSpawnNeedsPauseNotice`). Under `ktp_silent_pause` nothing is sent, so a silent pause
+  stays silent for a late joiner too. Upstream left this as a TODO in `Host_TogglePause_f`.
+- **Failed-rcon audits dropped by the throttle are counted.** `SV_RconFailureAuditAllowed`
+  counts every refusal (global 1/s cap and per-IP cap) and hands the count to the next audit
+  that is allowed, which prints it on the console and the L-log just before the audit hook fires:
+
+  ```
+  KTP: 7 failed rcon attempts were not audited (throttled) before this one
+  ```
+
+  The line is printed before the packet redirect, so it never reaches the prober. HLStatsX
+  ignores it (no parser matches a line starting `KTP:`).
+- **Each loaded extension's md5 is printed at boot**, after `Extension loaded:`, the way the game
+  DLL's is: `KTP-REHLDS: extension md5 <hex>, <path>` (`unreadable` if the file cannot be read
+  back). It reuses the door guard's stdio hash.
+
+  `ktp_pause_rcon_tests.cpp` covers `IsPaused`/`SetPaused` across the paused frame, the spawn
+  notice for a loud pause, a silent pause, a mid-episode cvar flip and an unpause, and the
+  suppressed-audit count across two sources and its reset.
+
+### Documentation
+
+- Comments in `sv_main.cpp` and `mem.cpp` name functions instead of line numbers; the
+  `Host_FilterTime` tolerance comment states the property instead of wrong arithmetic; the
+  `-absgrid` loop comment says the loop does run back to back after an overrun (cheap, because
+  `Host_FilterTime` rejects those iterations).
+
 ### Added
 
 - **A reversal guard for blocked rotating doors, behind `ktp_door_reversal_guard` (default `0`,

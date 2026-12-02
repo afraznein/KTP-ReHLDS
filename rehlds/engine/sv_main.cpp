@@ -70,9 +70,8 @@ server_t g_psv;
 int g_ktp_temporary_unpause = 0;
 
 
-// KTP: Forward declaration — definition lower in the file (~line 7171) alongside the
-// other profiler peak globals. Written once per frame at the top of SV_Frame_Internal
-// (line ~8603) and read by sub-functions (SV_WriteSpawn, SV_ReadPackets, etc.) to avoid
+// KTP: defined with the other profiler peak globals. Written once per frame at the top of
+// SV_Frame_Internal and read by sub-functions (SV_WriteSpawn, SV_ReadPackets, etc.) to avoid
 // redundant `ktp_profile_frame.value` cvar struct dereferences in hot paths.
 extern bool g_ktp_profiling_enabled;
 // KTP: net-health choke peak (defined with the other net accumulators below;
@@ -1539,6 +1538,12 @@ void SV_WriteSpawn(sizebuf_t *msg)
 	}
 
 	if (ktp_ws_prof) ktp_ws_t3 = Sys_FloatTime(); // After lightstyles + clientdata
+
+	if (SV_KtpSpawnNeedsPauseNotice())
+	{
+		MSG_WriteByte(msg, svc_setpause);
+		MSG_WriteByte(msg, 1);
+	}
 
 	MSG_WriteByte(msg, svc_signonnum);
 	MSG_WriteByte(msg, 1);
@@ -3711,13 +3716,21 @@ qboolean SV_CheckRconFailure(netadr_t *adr)
 // a scanner rotating ephemeral ports never matches its own entry. Note for
 // any plugin consuming is_valid=false: 1/s = 60/min still exceeds Discord
 // webhook limits — batch/dedup plugin-side, don't post per event.
-qboolean SV_RconFailureAuditAllowed(netadr_t *adr)
+// Every refusal is counted, and the next allowed audit takes the count in
+// *suppressed, so one source's noise cannot hide another's attempts unseen.
+double g_ktp_rcon_audit_last;
+uint32 g_ktp_rcon_audits_suppressed;
+
+qboolean SV_RconFailureAuditAllowed(netadr_t *adr, uint32 *suppressed)
 {
-	static double s_lastFailureAudit;
 	const int AUDIT_PER_IP_FAILURE_CAP = 3;
 
-	if (realtime - s_lastFailureAudit < 1.0)
+	*suppressed = 0;
+	if (realtime - g_ktp_rcon_audit_last < 1.0)
+	{
+		g_ktp_rcon_audits_suppressed++;
 		return FALSE;
+	}
 
 	for (int i = 0; i < MAX_RCON_FAILURES_STORAGE; i++)
 	{
@@ -3727,12 +3740,17 @@ qboolean SV_RconFailureAuditAllowed(netadr_t *adr)
 		if (NET_CompareAdr(*adr, r->adr))
 		{
 			if (r->shouldreject || r->num_failures > AUDIT_PER_IP_FAILURE_CAP)
+			{
+				g_ktp_rcon_audits_suppressed++;
 				return FALSE;
+			}
 			break;
 		}
 	}
 
-	s_lastFailureAudit = realtime;
+	g_ktp_rcon_audit_last = realtime;
+	*suppressed = g_ktp_rcon_audits_suppressed;
+	g_ktp_rcon_audits_suppressed = 0;
 	return TRUE;
 }
 
@@ -3841,8 +3859,14 @@ void SV_Rcon(netadr_t *net_from_)
 	// inside it, anything a handler prints (e.g. AMX runtime-error spew)
 	// would be transmitted to the unauthenticated prober in the failure
 	// reply. Throttled — see SV_RconFailureAuditAllowed.
-	if (invalid != RCON_RESULT_SUCCESS && SV_RconFailureAuditAllowed(net_from_))
+	uint32 auditsSuppressed = 0;
+	if (invalid != RCON_RESULT_SUCCESS && SV_RconFailureAuditAllowed(net_from_, &auditsSuppressed))
 	{
+		if (auditsSuppressed > 0)
+		{
+			Con_Printf("KTP: %u failed rcon attempts were not audited (throttled) before this one\n", auditsSuppressed);
+			Log_Printf("KTP: %u failed rcon attempts were not audited (throttled) before this one\n", auditsSuppressed);
+		}
 		g_RehldsHookchains.m_SV_Rcon.callChain(SV_Rcon_hook_internal, remaining, NET_AdrToString(*net_from_), false);
 	}
 
@@ -5547,21 +5571,10 @@ void SV_SendClientMessages(void)
 		if (ktp_limitlocal == 0.0f && cl->netchan.remote_address.type == NA_LOOPBACK)
 			cl->send_message = TRUE;
 
-		// KTP Modification: During temporary unpause, respect normal message timing
-		// We want to allow messages, but not flood the client every single frame
-		if (cl->active && cl->spawned && cl->fully_connected)
-		{
-			// During temporary unpause, only force-send if client has pending reliable data
-			// (avoids flooding all clients at 1000Hz during pause when only chat needs to flush)
-			if (g_ktp_temporary_unpause && cl->netchan.message.cursize > 0)
-			{
-				cl->send_message = TRUE;
-			}
-			else if (host_frametime + realtime >= cl->next_messagetime)
-			{
-				cl->send_message = TRUE;
-			}
-		}
+		// KTP: no forced send during a paused frame. message.cursize stays non-zero
+		// while the previous reliable is unacked, so forcing on it sent every frame.
+		if (cl->active && cl->spawned && cl->fully_connected && host_frametime + realtime >= cl->next_messagetime)
+			cl->send_message = TRUE;
 
 		if (cl->netchan.message.flags & SIZEBUF_OVERFLOWED)
 		{
@@ -5581,16 +5594,6 @@ void SV_SendClientMessages(void)
 
 		if (cl->send_message)
 		{
-			// KTP Modification: Reset network throttle ONLY when about to send during pause
-			// This allows chat to go through without flooding client with empty packets
-			if (g_ktp_temporary_unpause)
-			{
-				// Only reset if netchan would otherwise block (cleartime > realtime)
-				// This prevents flooding while still allowing messages through
-				if (cl->netchan.cleartime > realtime)
-					cl->netchan.cleartime = realtime; // Reset throttle to allow send
-			}
-
 			if (!Netchan_CanPacket(&cl->netchan))
 			{
 				++cl->chokecount;
@@ -8033,6 +8036,23 @@ void KTP_NetFlush_f(void)
 	KTP_NetClientEmitAll(match, half, realtime);
 }
 
+// KTP: true while clients have been sent svc_setpause 1 and not yet 0.
+static bool s_ktp_pause_notice_sent = false;
+
+// KTP: g_psv.paused is cleared for the body of a paused frame, so it alone answers
+// false inside the paused-HUD hook and the send path.
+qboolean SV_KtpIsPaused(void)
+{
+	return (g_psv.paused || g_ktp_temporary_unpause) ? TRUE : FALSE;
+}
+
+// KTP: a client spawning mid-pause gets the notice the others were sent, so a
+// silent pause stays silent for it too.
+qboolean SV_KtpSpawnNeedsPauseNotice(void)
+{
+	return (SV_KtpIsPaused() && s_ktp_pause_notice_sent) ? TRUE : FALSE;
+}
+
 // KTP: Helper function to broadcast pause state to clients
 // Respects ktp_silent_pause cvar - if enabled, skips sending svc_setpause
 void SV_BroadcastPauseState(qboolean paused)
@@ -8047,9 +8067,12 @@ void SV_BroadcastPauseState(qboolean paused)
 
 	if (s_episodeSilent)
 	{
+		s_ktp_pause_notice_sent = false;
 		Con_DPrintf("[KTP] Silent pause active - skipping svc_setpause broadcast (paused=%d)\n", paused);
 		return;
 	}
+
+	s_ktp_pause_notice_sent = (paused != FALSE);
 
 #ifdef REHLDS_FIXES
 	for (int i = 0; i < g_psvs.maxclients; i++)

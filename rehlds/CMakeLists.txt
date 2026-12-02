@@ -197,6 +197,7 @@ set(UNITTESTS_SRCS
 	unittests/info_tests.cpp
 	unittests/ktp_doorguard_tests.cpp
 	unittests/ktp_nettelemetry_tests.cpp
+	unittests/ktp_pause_rcon_tests.cpp
 	unittests/ktp_pusherclock_tests.cpp
 	unittests/ktp_pusherstep_tests.cpp
 	unittests/ktp_pushtelemetry_tests.cpp

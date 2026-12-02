@@ -1246,6 +1246,10 @@ void LoadExtensionDll(const char *szDllFilename)
 
 	Con_Printf("KTP-REHLDS: Extension loaded: %s\n", szDllFilename);
 
+	unsigned char extDigest[16];
+	Con_Printf("KTP-REHLDS: extension md5 %s, %s\n",
+		KTP_DoorGuardHashFile(szDllFilename, extDigest) ? MD5_Print(extDigest) : "unreadable", szDllFilename);
+
 	// KTP: bump the deploy sentinel — every failure path above returns
 	// before this line, so the cvar counts only fully-registered extensions.
 	// DirectSet skips Cvar_HookVariable firing, which is fine here: nothing
