@@ -27,7 +27,7 @@ Build from the repo root with the in-repo CMake script (Linux or WSL):
 ```bash
 bash build.sh -j=$(nproc)
 ```
-Output lands in `build/` — `engine_i486.so` and `hlds_linux`.
+Output lands under `build/rehlds/` — `engine_i486.so`, and `hlds_linux` in `build/rehlds/dedicated/`.
 
 **KTP maintainers** run the `build_linux.sh` wrapper in the repo root. It is
 **tracked** — the staging path moved to `KTP_STAGING_DIR` (defaulting to the
@@ -40,9 +40,9 @@ when that directory is absent, so a clean clone builds and simply does not stage
 leaves the previous artifacts in place — which then md5-verify perfectly all the way
 to the fleet. The wrapper gates on artifacts newer than the run it just made.
 
-`build.sh` also builds the HLTV Proxy target, and neither it nor `build_linux.sh`
-stages the result — both look for `engine_i486.so`/`hlds_linux` only. `proxy.so` has
-its own script because it has a different target host:
+`build.sh` also builds the HLTV Proxy target. `build_linux.sh` collects and stages that
+`proxy.so` into the local test tree beside the engine, but the one you ship comes from
+its own script, because it has a different target host:
 
 ```bash
 bash build_proxy.sh                  # -> build/proxy.so, verified
@@ -50,7 +50,7 @@ bash build_proxy.sh --verify <file>  # checks alone, on a binary you did not bui
 ```
 
 It builds in an `ubuntu:24.04` container on purpose. `proxy.so` is one file shared by
-all 24 HLTV instances on the **data server** (not the 24 game hosts, so
+the HLTV instances on the **data server** (not the game hosts, so
 `stage-wave.py` never touches it), and that host is glibc 2.39 — a build on a newer
 distro loads on your machine and fails there, taking every proxy down at the next
 restart. The script refuses to emit an artifact that would.
@@ -550,7 +550,7 @@ that climbs with the cvar armed is the field moving, not noise.
 ### Client updates are quantised to whole frames — `cl_updaterate 102` delivers a phase-locked 100/s
 
 `SV_SendClientMessages` books the next update off the frame it actually went out on:
-`next_messagetime = host_frametime + next_messageinterval + realtime` (`sv_main.cpp` ~5573, ~5621).
+`next_messagetime = host_frametime + next_messageinterval + realtime` (`SV_SendClientMessages` in `sv_main.cpp`).
 Because sends land on whole frames, on the 1 ms `-absgrid` grid a requested 102 becomes
 `ceil(9.804 ms / 1.000 ms) = 10` frames — **a steady, phase-locked 100 a second, not 102 and not the
 ~97 an older `Sleep_Select` period produced.** Measured across 24 instances and 13,668 populated
@@ -703,6 +703,9 @@ this estate and was wrong at source.
 | `PF_SetClientKeyValue` | Client key/value changes (DODX) |
 | `SV_PlayerRunPreThink` | Player PreThink loop (DODX stats tracking) |
 
+The engine also provides `PF_setmodel_I` and `PF_SetClientKeyValue`, but neither KTPAMXX nor DODX
+registers them on `main`; the rows above are what they were added for.
+
 ## Build Output
 | File | Destination |
 |------|-------------|
@@ -719,15 +722,15 @@ Extensions are configured in `<gamedir>/addons/extensions.ini` — for DoD,
 ```
 addons/ktpamx/dlls/ktpamx_i386.so
 ```
-The loader builds the path as `com_gamedir/<line>` (`sys_dll.cpp:1123`), so the
-`addons/` prefix is required. A missing or misplaced file returns silently
-(`sys_dll.cpp:1077`) and degrades the server to vanilla HLDS.
+The loader (`LoadExtensionDLLs` in `sys_dll.cpp`) builds the path as `com_gamedir/<line>`, so the
+`addons/` prefix is required. A missing or misplaced `extensions.ini` returns silently
+and degrades the server to vanilla HLDS.
 
 ## Server Deployment
 
 Deploy compiled engine to production servers using Python/Paramiko.
 
-**Server Credentials + host list:** see the root `N:\Nein_\KTP Git Projects\CLAUDE.md` § Server Credentials — do NOT duplicate them here (the old copy showed the pre-2026-05-31 `ktp` password, which was rotated + burned, and omitted Chicago). Active deploy targets are all 5 hosts (Atlanta BM, Dallas, Denver, New York, Chicago), **each running 5 instances on ports 27015-27019**, except Chicago which runs 4 (27015-27018 — the 5th instance was deleted 2026-07-13). Fleet total: 24 instances. The dodserver SSH password rotated 2026-05-31.
+**Server Credentials + host list:** see the root `N:\Nein_\KTP Git Projects\CLAUDE.md` § Server Credentials, and its `fleet-versions` skill for the instance layout — do NOT duplicate either here (this repo is PUBLIC, and an old copy here carried a since-rotated password and a wrong host list).
 
 **Remote Paths (per instance):**
 - `~/dod-{port}/serverfiles/engine_i486.so`
@@ -802,7 +805,7 @@ are built too, but nothing collects them.
 the engine. The live-fleet state stays in the global context: the cvar is set nowhere and is effective
 by this engine's default of 1.)*
 
-The engine default is `sv_unlagsamples 1` (`rehlds/engine/sv_user.cpp:68`), and that default is
+The engine default is `sv_unlagsamples 1` (its `cvar_t` in `rehlds/engine/sv_user.cpp`), and that default is
 deliberate. The prior fleet value of 20 was based on a wrong premise: `cl->frames[]` advances per
 **client packet** (~100/s), NOT per server frame, so 20 samples = ~200ms of latency smoothing. It also
 made the `SV_CalcClientTime` jitter-guard window 20 packets wide — one ping spike in 20 packets
@@ -817,7 +820,7 @@ validated the `20 → 1` change (**`guard_zero=0` fleet-wide vs `shadow20_zero` 
 it was the dominant cost in `SV_CalcClientTime` while profiling was on.
 
 🔴 **DO NOT READ `guard_zero=0` AS "the guard is fine" — it was guaranteed by construction.** *(traced
-2026-08-26, `sv_user.cpp:1124`.)* With `sv_unlagsamples` at 1, `backtrack = 1`; `jitterWindow` is then
+2026-08-26, `SV_CalcClientTime` in `sv_user.cpp`.)* With `sv_unlagsamples` at 1, `backtrack = 1`; `jitterWindow` is then
 1, `minping == maxping`, and the guard `fabs(maxping-minping) <= 0.2` is `0 <= 0.2` — **always true, so
 it can never return 0**. The zero says nothing about the network.
 

@@ -2654,7 +2654,7 @@ SV_Rcon: Minor refactoring by @s1lentq in https://github.com/rehlds/ReHLDS/commi
 ## [`3.13.0.788`](https://github.com/ReHLDS/ReHLDS/releases/tag/3.13.0.788) - 2023-07-12
 
 ### Added
-- Added `SV_AllowPhysent` hook by @justgo97 in [(#951)](ttps://github.com/dreamstalker/ReHLDS/pull/951)
+- Added `SV_AllowPhysent` hook by @justgo97 in [(#951)](https://github.com/dreamstalker/ReHLDS/pull/951)
 - `GetBonePosition`: Added bone index bounds check
 - `GetAttachment`: Added attachment index bounds check
 - Added more checks for possible `numleaf` overflow
