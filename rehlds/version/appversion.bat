@@ -242,7 +242,7 @@ IF NOT %errlvl% == "1" (
 ::
 set localChanged=0
 IF NOT %errlvl% == "1" (
-	FOR /F "tokens=*" %%i IN ('"git -C "%repodir%\." ls-files -m"') DO (
+	FOR /F "tokens=*" %%i IN ('"git --no-optional-locks -C "%repodir%\." status --porcelain --untracked-files=normal"') DO (
 		set localChanged=1
 	)
 )

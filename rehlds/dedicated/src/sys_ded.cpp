@@ -213,10 +213,9 @@ int RunEngine()
 			clock_gettime(CLOCK_MONOTONIC, &t_top);
 
 		if (g_use_abs_grid) {
-			// Sleep until grid_target. If frame work already overran the target
-			// (spike frame), skip the sleep and let the loop catch up naturally
-			// over the next few iterations — don't accumulate debt or try to
-			// "catch up" any faster than the natural 1ms cadence.
+			// Sleep until grid_target. After an overrun the target stays behind
+			// now, so the loop runs back to back until it catches up; that burst
+			// is cheap because Host_FilterTime rejects most of those iterations.
 			struct timespec now;
 			clock_gettime(CLOCK_MONOTONIC, &now);
 			bool past_target =

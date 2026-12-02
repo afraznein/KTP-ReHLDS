@@ -43,7 +43,7 @@ void *Mem_ZeroMalloc(size_t size)
 	// here — HPAK_GetDataPointer allocates up to ~2.3MB for the directory
 	// table, and under heap fragmentation the call can return NULL.
 	// Returning NULL cleanly lets callers that check (e.g., the KTP hot-
-	// path NULL guards added in hashpak.cpp:104 and :653) bail gracefully.
+	// path NULL guards in HPAK_GetDataPointer and HPAK_ResourceForHash) bail gracefully.
 	// Callers that don't check may still crash later, but at an informative
 	// site rather than inside memset with no stack context.
 	if (p != NULL)

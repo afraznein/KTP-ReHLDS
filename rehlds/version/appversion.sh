@@ -116,7 +116,8 @@ init()
 	#
 	# Detect local modifications
 	#
-	if [ `git -C "$GIT_DIR/" ls-files -m | wc -l` = 0 ]; then
+	# status, not ls-files -m: staged edits and new files are uncommitted code too.
+	if [ `git --no-optional-locks -C "$GIT_DIR/" status --porcelain --untracked-files=normal | wc -l` = 0 ]; then
 		MODIFIED=
 	else
 		MODIFIED=+m

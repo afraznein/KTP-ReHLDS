@@ -355,7 +355,7 @@ Check server console on startup:
 ========================================
   KTP ReHLDS - Custom Pause Build
   HUD enabled during pause
-  Version: <APP_VERSION>
+  Version: <APP_VERSION> (<build date>) commit <sha>
 ========================================
 ```
 
