@@ -10,6 +10,23 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
 
 ### Fixed
 
+- **The rcon password no longer reaches the console or the logs, so `sv_rcon_condebug 1` is safe.**
+  The `Rcon:` / `Bad Rcon:` line used to print the whole packet, `rcon <challenge> "<password>"
+  <command>`, to the console, `qconsole.log`, the L-log and every `logaddress` (clear UDP). It now
+  prints the packet with the password token replaced by `<rcon_password>`, parsed the way `SV_Rcon`
+  parses it (quoted or not, any whitespace). The attempted password is replaced whether or not it
+  was right; a non-numeric challenge is replaced too (a client that skips the challenge puts the
+  password there); the value after any `rcon_password` in the command (`rcon_password <new>`,
+  `amx_cvar rcon_password <new>`) is replaced up to the end of that command; and any remaining
+  occurrence of the live password, even inside another word, is replaced. Output printed while an
+  rcon command runs (for example a bare `rcon_password` query) has the live password replaced in
+  the console copy only; the rcon sender's reply is unchanged.
+  The default stays `sv_rcon_condebug 1`: with the redaction that default no longer leaks, and it
+  puts the output of rcon-run commands (map-load warnings, plugin failures, refusals) back in
+  `console.log`, which `0` removes. A server that set `0` to hide the password can go back to `1`
+  once every instance runs this engine. The audit hook still receives the unredacted command, as
+  before. Upstream code touched: the two log lines in `SV_Rcon` and the console echo in
+  `Con_Printf_internal`.
 - **A paused frame no longer sends to a client every frame while its reliable message is unacked.**
   `SV_SendClientMessages` forced a send during the temporary unpause whenever
   `netchan.message.cursize > 0` and reset `netchan.cleartime` to bypass the rate limit. But

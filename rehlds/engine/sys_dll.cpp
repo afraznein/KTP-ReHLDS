@@ -1798,6 +1798,23 @@ void KTP_MarkGameThread(void) { s_ktpGameThread = pthread_self(); s_ktpGameThrea
 static bool KTP_IsGameThread(void) { return !s_ktpGameThreadSet || pthread_equal(pthread_self(), s_ktpGameThread); }
 #endif
 
+// KTP: a command run over rcon can print the password (a bare `rcon_password` does), and the
+// console copy of rcon output lands in console.log. The rcon sender's reply keeps it.
+static void KTP_EchoToConsole(const char *Dest)
+{
+	const char *pw = rcon_password.string;
+	bool scrub = sv_redirected != RD_NONE && KTP_IsGameThread() && pw && pw[0] && Q_strstr(Dest, pw);
+	if (!scrub)
+	{
+		Sys_Printf("%s", Dest);
+		return;
+	}
+
+	char scrubbed[4096];
+	SV_KtpScrubSecret(Dest, pw, scrubbed, sizeof(scrubbed));
+	Sys_Printf("%s", scrubbed);
+}
+
 void EXT_FUNC Con_Printf_internal(const char *Dest)
 {
 #ifdef REHLDS_FLIGHT_REC
@@ -1808,7 +1825,7 @@ void EXT_FUNC Con_Printf_internal(const char *Dest)
 	if (sv_redirected == RD_NONE || sv_rcon_condebug.value > 0.0f)
 #endif
 	{
-		Sys_Printf("%s", Dest);
+		KTP_EchoToConsole(Dest);
 	}
 
 	if (sv_redirected && KTP_IsGameThread())
