@@ -3801,6 +3801,234 @@ int SV_Rcon_Validate(void)
 	return RCON_RESULT_SUCCESS;
 }
 
+// KTP: an rcon packet is echoed to the console and the L-log, and the L-log goes out in clear
+// UDP to every logaddress, so the echoed line never carries a password.
+const char KTP_RCON_PASSWORD_PLACEHOLDER[] = "<rcon_password>";
+
+struct ktp_redact_out_t
+{
+	char *buf;
+	int size;
+	int len;
+
+	void put(const char *s, int n)
+	{
+		while (n-- > 0 && len < size - 1)
+			buf[len++] = *s++;
+		buf[len] = 0;
+	}
+	void put(const char *s) { put(s, Q_strlen(s)); }
+	void placeholder() { put(KTP_RCON_PASSWORD_PLACEHOLDER); }
+};
+
+void SV_KtpScrubSecret(const char *text, const char *secret, char *out, int outSize)
+{
+	if (outSize <= 0)
+		return;
+
+	ktp_redact_out_t o = { out, outSize, 0 };
+	out[0] = 0;
+	int secretLen = secret ? Q_strlen(secret) : 0;
+	while (*text)
+	{
+		if (secretLen > 0 && !Q_strncmp(text, secret, secretLen))
+		{
+			o.placeholder();
+			text += secretLen;
+			continue;
+		}
+		o.put(text++, 1);
+	}
+}
+
+static bool SV_KtpIsSpace(char c)
+{
+	return (unsigned char)c <= ' ';
+}
+
+// Offset of a whole-word, case-insensitive "rcon_password" in [s, s + n), or -1.
+static int SV_KtpFindPasswordCvar(const char *s, int n)
+{
+	const char name[] = "rcon_password";
+	const int nameLen = sizeof(name) - 1;
+	for (int i = 0; i + nameLen <= n; i++)
+	{
+		bool startOk = (i == 0 || SV_KtpIsSpace(s[i - 1]) || s[i - 1] == ';' || s[i - 1] == '"');
+		bool endOk = (i + nameLen == n || SV_KtpIsSpace(s[i + nameLen]) || s[i + nameLen] == ';' || s[i + nameLen] == '"');
+		if (startOk && endOk && !Q_strnicmp(&s[i], name, nameLen))
+			return i;
+	}
+	return -1;
+}
+
+static bool SV_KtpIsChallengeToken(const char *s)
+{
+	if (*s == '-')
+		s++;
+	if (!*s)
+		return false;
+	for (; *s; s++)
+	{
+		if (*s < '0' || *s > '9')
+			return false;
+	}
+	return true;
+}
+
+// The command part of the line: a token equal to the attempted password is replaced, and so is
+// everything after a mention of rcon_password up to the end of that command, since that is the
+// new password being set.
+static void SV_KtpRedactRconCommand(const char *s, const char *attempted, ktp_redact_out_t &o)
+{
+	int attemptedLen = Q_strlen(attempted);
+	bool dropping = false, dropped = false;
+
+	while (*s)
+	{
+		if (*s == ';' || *s == '\n')
+		{
+			o.put(s++, 1);
+			dropping = dropped = false;
+			continue;
+		}
+		if (SV_KtpIsSpace(*s))
+		{
+			if (!dropping)
+				o.put(s, 1);
+			s++;
+			continue;
+		}
+
+		bool quoted = (*s == '"');
+		const char *start = quoted ? s + 1 : s;
+		const char *end = start;
+		if (quoted)
+		{
+			while (*end && *end != '"')
+				end++;
+		}
+		else
+		{
+			while (!SV_KtpIsSpace(*end) && *end != ';' && *end != '"')
+				end++;
+		}
+		const char *next = (quoted && *end == '"') ? end + 1 : end;
+		int tokLen = end - start;
+
+		if (dropping)
+		{
+			if (!dropped)
+			{
+				o.put(" ");
+				o.placeholder();
+				dropped = true;
+			}
+			s = next;
+			continue;
+		}
+
+		int at = SV_KtpFindPasswordCvar(start, tokLen);
+		if (at >= 0)
+		{
+			const int nameEnd = at + (sizeof("rcon_password") - 1);
+			o.put(s, (start - s) + nameEnd);
+			dropping = true;
+			for (const char *t = start + nameEnd; t < end; t++)
+			{
+				if (!SV_KtpIsSpace(*t))
+				{
+					o.put(" ");
+					o.placeholder();
+					dropped = true;
+					break;
+				}
+			}
+			if (quoted && *end == '"')
+				o.put("\"");
+			s = next;
+			continue;
+		}
+
+		if (attemptedLen > 0 && tokLen == attemptedLen && !Q_strncmp(start, attempted, tokLen))
+		{
+			o.put(s, start - s);
+			o.placeholder();
+			o.put(end, next - end);
+		}
+		else
+		{
+			o.put(s, next - s);
+		}
+		s = next;
+	}
+}
+
+// Parses the packet the way SV_Rcon does: "rcon" <challenge> <password> <command>. The attempted
+// password is replaced whether or not it was right, since a near miss is nearly the password, and
+// so is a non-numeric challenge, which is where a client that omits the challenge puts it.
+// Anything still equal to the live password after that is replaced wherever it appears.
+void SV_KtpRedactRconLine(const char *rconBuff, const char *livePassword, char *out, int outSize)
+{
+	char work[1024];
+	char staged[4096];
+	char attempted[1024];
+
+	if (outSize <= 0)
+		return;
+
+	Q_strncpy(work, rconBuff, sizeof(work) - 1);
+	work[sizeof(work) - 1] = 0;
+	attempted[0] = 0;
+
+	ktp_redact_out_t o = { staged, sizeof(staged), 0 };
+	staged[0] = 0;
+
+	char *afterRcon = COM_Parse(work);
+	char *afterChallenge = COM_Parse(afterRcon);
+	bool challengeOk = afterChallenge && SV_KtpIsChallengeToken(com_token);
+	char *afterPassword = COM_Parse(afterChallenge);
+	if (afterPassword)
+	{
+		Q_strncpy(attempted, com_token, sizeof(attempted) - 1);
+		attempted[sizeof(attempted) - 1] = 0;
+	}
+
+	if (!afterChallenge)
+	{
+		o.put(work);
+	}
+	else
+	{
+		if (challengeOk)
+		{
+			o.put(work, afterChallenge - work);
+		}
+		else
+		{
+			o.put(work, afterRcon - work);
+			o.put(" ");
+			o.placeholder();
+		}
+
+		if (!afterPassword)
+		{
+			o.put(afterChallenge);
+		}
+		else
+		{
+			// The validator compares only the parsed token, but a password typed with a ':' or
+			// ',' in it parses short, so the rest of the typed word goes too.
+			while (*afterPassword && !SV_KtpIsSpace(*afterPassword))
+				afterPassword++;
+			o.put(" ");
+			o.placeholder();
+			SV_KtpRedactRconCommand(afterPassword, attempted, o);
+		}
+	}
+
+	SV_KtpScrubSecret(staged, livePassword, out, outSize);
+}
+
 // A client issued an rcom command
 // Shift down the remaining args and redirect all Con_Printf
 void SV_Rcon(netadr_t *net_from_)
@@ -3820,22 +4048,6 @@ void SV_Rcon(netadr_t *net_from_)
 	Q_memcpy(rcon_buff, &net_message.data[Q_strlen("rcon")], len);
 	rcon_buff[len] = 0;
 
-#ifdef REHLDS_FIXES
-	if (sv_rcon_condebug.value > 0.0f)
-#endif
-	{
-		if (invalid != RCON_RESULT_SUCCESS)
-		{
-			Con_Printf("Bad Rcon from %s:\n%s\n", NET_AdrToString(*net_from_), rcon_buff);
-			Log_Printf("Bad Rcon: \"%s\" from \"%s\"\n", rcon_buff, NET_AdrToString(*net_from_));
-		}
-		else
-		{
-			Con_Printf("Rcon from %s:\n%s\n", NET_AdrToString(*net_from_), rcon_buff);
-			Log_Printf("Rcon: \"%s\" from \"%s\"\n", rcon_buff, NET_AdrToString(*net_from_));
-		}
-	}
-
 	// KTP: extract the attempted command once, above the switch, so failed
 	// attempts carry it too. Skips the 3 packet tokens ("rcon" challenge
 	// password) — the password itself never reaches the hook. A malformed
@@ -3850,6 +4062,24 @@ void SV_Rcon(netadr_t *net_from_)
 	{
 		Q_strncpy(remaining, data, sizeof(remaining) - 1);
 		remaining[sizeof(remaining) - 1] = 0;
+	}
+
+#ifdef REHLDS_FIXES
+	if (sv_rcon_condebug.value > 0.0f)
+#endif
+	{
+		char logged[2048];
+		SV_KtpRedactRconLine(rcon_buff, rcon_password.string, logged, sizeof(logged));
+		if (invalid != RCON_RESULT_SUCCESS)
+		{
+			Con_Printf("Bad Rcon from %s:\n%s\n", NET_AdrToString(*net_from_), logged);
+			Log_Printf("Bad Rcon: \"%s\" from \"%s\"\n", logged, NET_AdrToString(*net_from_));
+		}
+		else
+		{
+			Con_Printf("Rcon from %s:\n%s\n", NET_AdrToString(*net_from_), logged);
+			Log_Printf("Rcon: \"%s\" from \"%s\"\n", logged, NET_AdrToString(*net_from_));
+		}
 	}
 
 	// KTP: audit EVERY attempt with the real validity — the chain used to
