@@ -154,6 +154,7 @@ Custom ReHLDS (reverse-engineered HLDS) with extension loader. This is the game 
 - `ktp_silent_pause` cvar controls client pause notification
 - `0` (default): Normal - clients receive `svc_setpause` and show overlay
 - `1`: Silent - clients don't receive pause message, no overlay
+- The mode is latched per pause episode; a client that spawns during a loud pause is sent `svc_setpause 1` too, and one that spawns during a silent pause gets nothing
 - Custom HUD via `RH_SV_UpdatePausedHUD` still works in silent mode
 - Used by KTPMatchHandler for professional pause experience
 
@@ -257,6 +258,16 @@ The synchronous log-file write in `Log_Printf` blocked the game thread up to 167
 - `writer_alive=` — (.928) 0 only if work is pending AND the writer processed nothing for a full profile interval (a wedged/dead writer). Expect 1.
 - `condbg_drops=` — lifetime count of `qconsole.log` lines a BACKGROUND thread emitted before the game thread had opened the file. Only the game thread may enter the FS layer, so a line arriving in that window is counted instead of written. Expect 0. 🔑 Nonzero is also the only in-engine evidence that a background thread has printed at all — which on the fleet means a Steam `sendto()` failed — so read it as a signal, not just a loss. ⚠️ **And a `qconsole.log` line count is NOT comparable across the `Con_DebugLog` thread-safety cut** (`ee2aaf5` + `21ad3e4`): before it there was no thread gate, so an off-thread print called `FS_Open` itself — the line landed in the file when that happened to succeed and vanished with no counter when it did not, and every print formatted through one shared `static char data[8192]` the game thread could interleave into, so a surviving line can be a splice of two. The file answers a different question on either side of that boundary, and in both directions.
 - `conprintf_worst=` — qconsole.log write cost (see the Con_DebugLog note below). **(.931) Backed by `std::atomic<uint32>` microseconds** — `Con_Printf` is reachable from the Steam and `-netthread` background threads, and the previous plain `double` could tear and print garbage on this very tripwire. ⚠️ Whole microseconds, so a sub-µs call records 0 and this field cannot resolve below 1µs — fine for the millisecond stalls it exists to catch; `logaddr_worst=` — UDP send to a logaddress.
+
+### What rcon leaves in the logs
+
+A failed attempt the audit throttle refuses never reaches `RH_SV_Rcon`; it is counted, and the count
+is printed to the console and the L-log as `KTP: <n> failed rcon attempts were not audited
+(throttled) ...`, so grep that prefix as well as the audits. `sv_rcon_condebug` decides two things at
+once: at `1` (the engine default) each packet is echoed as `Rcon:`/`Bad Rcon:` and everything an rcon
+command prints also reaches `console.log` and `qconsole.log`; at `0` both are gone and the output goes
+only to the rcon sender. An engine without the rcon redaction echoes the password in that line, which
+is why the fleet runs `0`; on an engine with it, `1` is safe and `0` costs only the record.
 
 ### 3.22.0.928
 Engine-side fix wave (see `CHANGELOG.md` for detail):
@@ -759,6 +770,13 @@ git rev-list --count <commit>    # the build number in the version label comes f
 ⚠️ Use `grep -a`, not `strings`. `strings` is not installed everywhere, and a missing tool piped into
 `grep` gives an empty match that reads as "this binary has no version string". Carry a positive
 control either way.
+
+The boot output in `console.log` carries two lines that help, within limits. `Version: <APP_VERSION>
+(<date>) commit <sha>` names the commit that started, but it is the stamp in `appversion.h`, and a
+build before the SHA comparison in `appversion.sh` could carry the previous commit's SHA after an
+amend or a sibling branch at the same commit count; the md5 is still the identity.
+`KTP-REHLDS: extension md5 <md5>, <path>` hashes each `extensions.ini` entry as loaded, so it covers
+KTPAMXX itself but not the modules KTPAMXX loads afterwards.
 
 ⚠️ The banner is generated from the commit count, so it normally reads *higher* than the label you
 cut, but a stale label can also sit below the real build. Re-derive the label from the commit; don't
