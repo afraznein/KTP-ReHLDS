@@ -22,6 +22,7 @@ init()
 			# Remove quotes
 			OLD_VERSION=$(echo $OLD_VERSION | xargs)
 		fi
+		OLD_SHA=$(grep -wi '#define APP_COMMIT_SHA' "$APPVERSION_FILE" | sed -e 's/#define APP_COMMIT_SHA[ \t]\+//i' -e 's/\r//g' -e 's/"//g')
 	fi
 
 	# Get major, minor and maintenance information from gradle.properties
@@ -48,7 +49,7 @@ init()
 		COMMIT_SHA=nogit
 		COMMIT_URL=
 		NEW_VERSION="$MAJOR.$MINOR.$MAINTENANCE.0-nogit"
-		if [ "$NEW_VERSION" != "$OLD_VERSION" ]; then
+		if [ "$NEW_VERSION" != "$OLD_VERSION" ] || [ "$COMMIT_SHA" != "$OLD_SHA" ]; then
 			update_appversion
 		fi
 		return 0
@@ -125,8 +126,9 @@ init()
 
 	NEW_VERSION="$MAJOR.$MINOR.$MAINTENANCE.$COMMIT_COUNT-dev$MODIFIED"
 
-	# Update appversion.h if version has changed or modifications/mixed revisions detected
-	if [ "$NEW_VERSION" != "$OLD_VERSION" ]; then
+	# Update appversion.h if version has changed or modifications/mixed revisions detected.
+	# The SHA too: an amend, or a sibling branch at the same depth, keeps the count.
+	if [ "$NEW_VERSION" != "$OLD_VERSION" ] || [ "$COMMIT_SHA" != "$OLD_SHA" ]; then
 		update_appversion
 	fi
 }
