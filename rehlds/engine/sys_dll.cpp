@@ -1764,7 +1764,11 @@ void Con_Printf(const char *fmt, ...)
 	bool ktp_con_prof = g_ktp_profiling_enabled;
 	if (ktp_con_prof) ktp_con_t0 = Sys_FloatTime();
 
-	g_RehldsHookchains.m_Con_Printf.callChain(Con_Printf_internal, Dest);
+	// KTP: hook handlers are plugin code, which must not run on the Steam or net thread.
+	if (KTP_IsGameThread())
+		g_RehldsHookchains.m_Con_Printf.callChain(Con_Printf_internal, Dest);
+	else
+		Con_Printf_internal(Dest);
 
 	if (ktp_con_prof)
 	{

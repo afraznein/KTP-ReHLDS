@@ -854,6 +854,7 @@ void HPAK_CreatePak(char *pakname, struct resource_s *pResource, void *pData, Fi
 		{
 			Con_Printf("HPAK_CreatePak: failed to allocate %i bytes for MD5 verification\n", pResource->nDownloadSize + 1);
 			FS_Close(fp);
+			FS_Unlink(name);
 			return;
 		}
 #endif
@@ -887,13 +888,12 @@ void HPAK_CreatePak(char *pakname, struct resource_s *pResource, void *pData, Fi
 	hash_pack_dir.p_rgEntries = (hash_pack_entry_t *)Mem_Malloc(sizeof(hash_pack_entry_t));
 #ifdef REHLDS_FIXES
 	// KTP 3.22.0.921: directory entry alloc failure — abort pak creation.
-	// Header was already written to fp; close and bail. Result is a header-only
-	// file which will fail HPAK_GetDataPointer's nEntries validation on next
-	// read and be treated as empty/corrupt — acceptable failure mode.
+	// A header-only file left behind would fail every later HPAK_AddLump, so remove it.
 	if (!hash_pack_dir.p_rgEntries)
 	{
 		Con_Printf("HPAK_CreatePak: failed to allocate directory entry\n");
 		FS_Close(fp);
+		FS_Unlink(name);
 		return;
 	}
 #endif
