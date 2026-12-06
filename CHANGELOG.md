@@ -10,6 +10,17 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
 
 ### Fixed
 
+- **`appversion.h` is rewritten when only the commit changes.** `appversion.sh` and
+  `appversion.bat` compared only the version string, which carries the commit count, so a build
+  after an amend or on a sibling branch at the same count kept the previous commit's
+  `APP_COMMIT_SHA`, commit link and date, and the boot banner printed that SHA. Both now compare the
+  SHA too. `rehlds/version/test-appversion.sh` runs the script in a throwaway repo through clean,
+  staged, untracked, amended, sibling-branch and shallow states, and the *Version script states*
+  CI job runs it.
+- **`build_proxy.sh --verify` checks libstdc++ symbol versions.** It checked glibc versions only, so
+  a `proxy.so` built with a newer g++ passed and then failed to load on the data server with
+  `GLIBCXX_... not found`. `PROXY_MAX_GLIBCXX` (default `3.4.32`, what the pinned image's g++ 13
+  emits) is checked the same way.
 - **`Con_Printf` hooks no longer run on the Steam thread.** `Con_Printf` ran the `m_Con_Printf`
   hookchain before any thread check, and the Steam thread reaches `Con_Printf` on a failed
   `sendto()`, so a plugin's `RH_Con_Printf` handler would have run there. Off the game thread it now

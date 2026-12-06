@@ -4,7 +4,7 @@
 #
 #   bash build_proxy.sh                  # -> build/proxy.so, verified
 #   bash build_proxy.sh --verify <file>  # run the checks on a binary, build nothing
-#   PROXY_BUILD_IMAGE=ubuntu:26.04 PROXY_MAX_GLIBC=2.43 bash build_proxy.sh
+#   PROXY_BUILD_IMAGE=ubuntu:26.04 PROXY_MAX_GLIBC=2.43 PROXY_MAX_GLIBCXX=3.4.34 bash build_proxy.sh
 #
 # WHY THIS EXISTS AT ALL
 # The top-level cmake has built the Proxy target on every build.sh run for months
@@ -12,12 +12,11 @@
 # add_library(proxy SHARED)) and the output has been discarded every time, because
 # build_linux.sh only ever searches build/ for engine_i486.so and hlds_linux. That
 # is how a merged HLTV fix sat undeployed for over a week in August 2026. This is
-# the missing half, and it is committed -- build_linux.sh is gitignored, so nothing
-# in it can be relied on from a clone.
+# the missing half.
 #
 # WHY A CONTAINER AND NOT THE HOST TOOLCHAIN
 # proxy.so is the only artifact here that ships to the data server instead of the
-# 24 game hosts, and it ships as ONE file shared by all 24 HLTV instances
+# game hosts, and it ships as one file shared by the HLTV instances
 # (hltv@%i's WorkingDirectory is the same directory for every port). That host is
 # Ubuntu 24.04: gcc 13.3.0, glibc 2.39. A build on a newer distro can link
 # GLIBC_2.43 and GLIBC_ABI_GNU_TLS, load perfectly on the machine that built it,
@@ -34,6 +33,7 @@ set -euo pipefail
 
 IMAGE="${PROXY_BUILD_IMAGE:-ubuntu:24.04}"
 MAX_GLIBC="${PROXY_MAX_GLIBC:-2.39}"   # the target host's glibc; raise it when the host moves
+MAX_GLIBCXX="${PROXY_MAX_GLIBCXX:-3.4.32}"   # what the pinned image's g++ 13 emits; the target's libstdc++ has at least this
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="$ROOT/build/proxy.so"
 
@@ -64,7 +64,7 @@ build_in_container() {
     fi
 
     mkdir -p "$ROOT/build"
-    echo "[build_proxy] $runtime, image $IMAGE, target glibc <= $MAX_GLIBC"
+    echo "[build_proxy] $runtime, image $IMAGE, target glibc <= $MAX_GLIBC, GLIBCXX <= $MAX_GLIBCXX"
 
     # Source is mounted read-only and cmake writes only to /tmp/bp inside the
     # container, so a build cannot leave anything in the working tree.
@@ -87,7 +87,7 @@ cp /tmp/bp/proxy.so /out/proxy.so
 if [ "$VERIFY_ONLY" -eq 0 ]; then
     build_in_container
 else
-    echo "[build_proxy] verify only: $OUT, target glibc <= $MAX_GLIBC"
+    echo "[build_proxy] verify only: $OUT, target glibc <= $MAX_GLIBC, GLIBCXX <= $MAX_GLIBCXX"
 fi
 
 # ---------------------------------------------------------------- verification
@@ -108,7 +108,19 @@ if [ -n "$too_new" ]; then
     fail=1
 fi
 
-# 2. No GLIBC_ABI_* tag. The live artifact carries none, and GLIBC_ABI_GNU_TLS --
+# 2. No libstdc++ symbol version past the ceiling. A newer g++ links GLIBCXX_3.4.33+
+#    and passes check 1, then fails to load on the target with "GLIBCXX_... not found".
+too_new_cxx=$(objdump -p "$OUT" | { grep -oE 'GLIBCXX_[0-9]+(\.[0-9]+)+' || true; } | sed 's/GLIBCXX_//' | sort -Vu \
+          | while read -r v; do
+                [ "$(printf '%s\n%s\n' "$v" "$MAX_GLIBCXX" | sort -V | tail -1)" = "$MAX_GLIBCXX" ] \
+                    || echo "GLIBCXX_$v"
+            done)
+if [ -n "$too_new_cxx" ]; then
+    echo "FAIL: needs a newer libstdc++ than the target ($MAX_GLIBCXX): $(echo $too_new_cxx)" >&2
+    fail=1
+fi
+
+# 3. No GLIBC_ABI_* tag. The live artifact carries none, and GLIBC_ABI_GNU_TLS --
 #    what a glibc 2.43 build adds -- is a hard load failure on 2.39.
 abi_tags=$(objdump -p "$OUT" | grep -oE 'GLIBC_ABI_[A-Z_]+' | sort -u || true)
 if [ -n "$abi_tags" ]; then
@@ -116,7 +128,7 @@ if [ -n "$abi_tags" ]; then
     fail=1
 fi
 
-# 3. Runtime dependencies unchanged from the live artifact.
+# 4. Runtime dependencies unchanged from the live artifact.
 needed=$(objdump -p "$OUT" | awk '/NEEDED/ {print $2}' | sort | tr '\n' ' ')
 expected=$(printf '%s\n' $EXPECTED_NEEDED | sort | tr '\n' ' ')
 if [ "$needed" != "$expected" ]; then
@@ -145,7 +157,7 @@ echo "  highest glibc $(objdump -p "$OUT" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | se
 [ "$VERIFY_ONLY" -eq 1 ] && exit 0
 
 echo ""
-echo "Not deployed. proxy.so is ONE file shared by all 24 HLTV instances and is not on"
+echo "Not deployed. proxy.so is one file shared by the HLTV instances and is not on"
 echo "stage-wave.py's path. Canary first -- coordination NEIN-DEPLOY.md, dpl-ca4e:"
 echo "  scp build/proxy.so <data-server>:/tmp/proxy.so"
 echo "  sudo cp /home/hltvserver/hlds/proxy.so /home/hltvserver/hlds/proxy.so.bak-\$(date +%Y%m%d)"

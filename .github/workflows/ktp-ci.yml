@@ -25,6 +25,9 @@
 #    ⚠️ A red here only BLOCKS a merge once this job is a required status check
 #    on `main`, next to the header-drift one; until then it informs.
 #  - engine-unittests: cppunitlite, pinned to debian:11 for the Unittests link.
+#  - appversion-script: runs rehlds/version/appversion.sh in a throwaway repo
+#    through clean, staged, untracked, amended, sibling-branch and shallow states
+#    and asserts the stamp each time.
 #  - build-linux: compile gate only. Fleet binaries are built locally and
 #    verified by md5 (builds are not reproducible) — the CI artifact is never
 #    the deploy artifact. Its verify step names every artifact that has a deploy
@@ -208,6 +211,17 @@ jobs:
 
       - name: Check the invariants
         run: python3 -I .github/scripts/con_thread_safety.py
+
+  appversion-script:
+    name: Version script states
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      # Builds its own repo, so it needs none of this one's history.
+      - name: Run
+        run: bash rehlds/version/test-appversion.sh
 
   engine-unittests:
     name: Engine unit tests (cppunitlite)
