@@ -10,6 +10,7 @@ set srcdir=%~1
 set repodir=%~2
 
 set old_version=
+set old_sha=
 set version_major=0
 set version_minor=0
 set version_maintenance=0
@@ -75,6 +76,10 @@ IF EXIST "%srcdir%\appversion.h" (
 				:: Remove quotes
 				set v=%%k
 				set old_version=!v:"=!
+			)
+			IF %%j==APP_COMMIT_SHA (
+				set v=%%k
+				set old_sha=!v:"=!
 			)
 		)
 	)
@@ -267,9 +272,11 @@ set version_suffix=nogit
 set new_version=%version_major%.%version_minor%.%version_maintenance%.!commitCount!-!version_suffix!!version_modifed!
 
 ::
-:: Update appversion.h if version has changed or modifications/mixed revisions detected
+:: Update appversion.h if version has changed or modifications/mixed revisions detected.
+:: The SHA too: an amend, or a sibling branch at the same depth, keeps the count.
 ::
 IF NOT "%new_version%"=="%old_version%" goto _update
+IF NOT "!commitSHA!"=="%old_sha%" goto _update
 goto _exit
 
 :_update

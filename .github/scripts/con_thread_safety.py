@@ -38,6 +38,11 @@ What is enforced:
   Con_Printf_internal the rcon-redirect capture into outputbuf stays gated on
                       KTP_IsGameThread(), in whatever order the condition is
                       written.
+  Con_Printf          the m_Con_Printf hookchain is only called under a
+                      KTP_IsGameThread() test. A hook handler is plugin code
+                      (ReAPI's RH_Con_Printf), and the Steam thread reaches
+                      Con_Printf on a failed sendto(); off the game thread it
+                      must go straight to Con_Printf_internal.
   sv_main.cpp         g_ktp_conio_* stay atomic AT THEIR DEFINITION, and
                       condbg_drops is actually printed on the [KTP_PROFILE] io:
                       line from that counter -- one nobody emits is worth no
@@ -105,6 +110,8 @@ PASTE_GUARD = "__ktp_conthread_negative_control__"
 
 CONDEBUGLOG = "Con_DebugLog(const char *file"
 CONPRINTF_INTERNAL = "Con_Printf_internal(const char *Dest)"
+CONPRINTF = "Con_Printf(const char *fmt"
+HOOKCHAIN_CALL = "m_Con_Printf.callChain("
 
 # Every body in sv_steam3.cpp the Steam thread can reach. Steam_ThreadFunc runs
 # on it; SteamRefresh_ProcessIfPending and the On* handlers are called from it
@@ -148,6 +155,7 @@ _ELSE_ANY = re.compile(r"^#\s*el(?:se|if)")
 _ENDIF = re.compile(r"^#\s*endif")
 _VSNPRINTF = re.compile(r"\bQ_vsnprintf\s*\(\s*(\w+)\s*,")
 _REFUSAL = re.compile(r"if\s*\(\s*!\s*KTP_IsGameThread\s*\(\s*\)\s*\)")
+_ON_THREAD = re.compile(r"if\s*\(\s*KTP_IsGameThread\s*\(\s*\)\s*\)")
 
 
 class GateError(Exception):
@@ -586,6 +594,32 @@ class Gate:
             "branch corrupts it.",
         )
 
+    # ---- Con_Printf --------------------------------------------------------
+
+    def rule_hookchain_game_thread_only(self) -> None:
+        rule = "conprintf-hookchain-game-thread-only"
+        body, offset = self.one_body(SYS_DLL, CONPRINTF)
+        calls = [n for n, line in enumerate(body) if HOOKCHAIN_CALL in line]
+        if not calls:
+            raise GateError(
+                f"{SYS_DLL}: no m_Con_Printf hookchain call in Con_Printf -- the rule would pass "
+                "on nothing"
+            )
+        for n in calls:
+            # The nearest code line above the call, skipping a lone `{`, must be
+            # the positive thread test, so the call is that `if`'s own statement.
+            k = n - 1
+            while k >= 0 and body[k].strip() in ("", "{"):
+                k -= 1
+            if k < 0 or not _ON_THREAD.search(body[k]):
+                self.fail(
+                    rule,
+                    f"{SYS_DLL}:{offset + n + 1} calls the m_Con_Printf hookchain without an "
+                    "`if (KTP_IsGameThread())` directly above it. A hook handler is plugin code, "
+                    "and the Steam thread reaches Con_Printf on a failed sendto(); off the game "
+                    "thread call Con_Printf_internal directly.",
+                )
+
     # ---- sv_main.cpp -------------------------------------------------------
 
     def rule_conio_counters_atomic(self) -> None:
@@ -692,6 +726,7 @@ class Gate:
         rule_drops_are_counted,
         rule_no_localpath_fopen,
         rule_redirect_capture_gated,
+        rule_hookchain_game_thread_only,
         rule_conio_counters_atomic,
         rule_drop_counter_is_emitted,
         rule_steam_thread_no_direct_console,
@@ -759,6 +794,10 @@ _SEND_SITE_NOTE = (
     "\t\t\t// and CI reds on it (.github/scripts/con_thread_safety.py).\n"
 )
 _SEND_CALL = "\t\t\tNET_SendPacket(NS_SERVER, iLen, szOutBuf, netAdr);"
+_HOOK_GATE = (
+    "\tif (KTP_IsGameThread())\n"
+    "\t\tg_RehldsHookchains.m_Con_Printf.callChain(Con_Printf_internal, Dest);\n"
+)
 
 # (name, relative file, find, replace, expected exit)
 _CASES: list[tuple[str, str, str, str, int]] = [
@@ -809,6 +848,18 @@ _CASES: list[tuple[str, str, str, str, int]] = [
     # --- the redirect gate
     ("the rcon-redirect capture loses its thread gate",
      SYS_DLL, "if (sv_redirected && KTP_IsGameThread())", "if (sv_redirected)", 1),
+    # --- the Con_Printf hookchain
+    ("the hookchain is called on every thread again",
+     SYS_DLL, _HOOK_GATE,
+     "\tg_RehldsHookchains.m_Con_Printf.callChain(Con_Printf_internal, Dest);\n", 1),
+    ("the hookchain test is inverted",
+     SYS_DLL, _HOOK_GATE,
+     "\tif (!KTP_IsGameThread())\n"
+     "\t\tg_RehldsHookchains.m_Con_Printf.callChain(Con_Printf_internal, Dest);\n", 1),
+    ("the hookchain is gated on something other than the thread",
+     SYS_DLL, _HOOK_GATE,
+     "\tif (g_ktp_profiling_enabled)\n"
+     "\t\tg_RehldsHookchains.m_Con_Printf.callChain(Con_Printf_internal, Dest);\n", 1),
     # --- the counters
     ("g_ktp_conio_worst_us goes back to a plain scalar",
      SV_MAIN, "std::atomic<uint32> g_ktp_conio_worst_us(0);",
@@ -853,6 +904,11 @@ _CASES: list[tuple[str, str, str, str, int]] = [
     ("a wrapped release store (control: a line break is not a missing memory order)",
      SYS_DLL, "s_condbgFh.store(fh, std::memory_order_release);",
      "s_condbgFh.store(fh,\n\t\t\tstd::memory_order_release);", 0),
+    ("the hookchain call braced under its thread test "
+     "(control: braces are not the invariant)",
+     SYS_DLL, _HOOK_GATE,
+     "\tif (KTP_IsGameThread())\n\t{\n"
+     "\t\tg_RehldsHookchains.m_Con_Printf.callChain(Con_Printf_internal, Dest);\n\t}\n", 0),
     ("the redirect condition written the other way round "
      "(control: operand order is not the invariant)",
      SYS_DLL, "if (sv_redirected && KTP_IsGameThread())",

@@ -94,7 +94,7 @@ fi
 #
 # proxy.so is the HLTV proxy, not a game-server binary -- it is here because
 # CMake has always built it and nothing ever collected it, so a proxy fix could
-# merge and still never reach the 24 HLTV instances that load it.
+# merge and still never reach the HLTV instances that load it.
 ENGINE=$(find build -name "engine_i486.so" -newer "$BUILD_STAMP" 2>/dev/null | head -1)
 HLDS=$(find build -name "hlds_linux" -newer "$BUILD_STAMP" 2>/dev/null | head -1)
 PROXY=$(find build -name "proxy.so" -newer "$BUILD_STAMP" 2>/dev/null | head -1)
