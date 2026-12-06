@@ -10,6 +10,15 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
 
 ### Fixed
 
+- **`Con_Printf` hooks no longer run on the Steam thread.** `Con_Printf` ran the `m_Con_Printf`
+  hookchain before any thread check, and the Steam thread reaches `Con_Printf` on a failed
+  `sendto()`, so a plugin's `RH_Con_Printf` handler would have run there. Off the game thread it now
+  calls `Con_Printf_internal` directly. No plugin registers the hook today. The cross-thread console
+  gate (`.github/scripts/con_thread_safety.py`) reds a hookchain call that is not under
+  `if (KTP_IsGameThread())`.
+- **A failed `HPAK_CreatePak` no longer leaves a pak that breaks every later upload.** Its two
+  out-of-memory bails closed the new file and returned, leaving an empty or header-only `.hpk`;
+  every later `HPAK_AddLump` then opened it and failed. Both bails now unlink it.
 - **A failed-rcon source that keeps failing slowly is still audited.** The per-source audit cap
   in `SV_RconFailureAuditAllowed` was a lifetime count on the failure-table entry, so a source
   failing below the ban rate (a tool still holding a rotated password, a slow guesser) was audited
