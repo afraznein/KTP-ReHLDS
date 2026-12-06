@@ -758,6 +758,24 @@ TEST(FlushLabelGoesStaleOutsideALiveHalf, KtpNetTelemetry, 1000)
 	CHECK("prelive kept", !strcmp(h, "prelive"));
 }
 
+// ktp_net_label sets the label a flush would without closing the slice: the plugin relabels to the
+// live half right after the prelive flush, and to "-" right after a half's closing flush.
+TEST(LabelReplacesTheFlushLabelUntilTheNextOne, KtpNetTelemetry, 1000)
+{
+	const char *m, *h;
+	KTP_NetFlushRemember("1792953627-NY1", "prelive", 300.0);
+	KTP_NetFlushRemember("1792953627-NY1", "1", 300.0);
+	KTP_NetFlushLabel(304.0, &m, &h);
+	CHECK("a drop just after go-live is filed under the half", !strcmp(h, "1"));
+	CHECK("match kept across the relabel", !strcmp(m, "1792953627-NY1"));
+
+	KTP_NetFlushRemember("1792953627-NY1", "2", 400.0);
+	KTP_NetFlushRemember("-", "-", 400.0);
+	KTP_NetFlushLabel(405.0, &m, &h);
+	CHECK("a drop just after the half is not filed under it", !strcmp(h, "-"));
+	CHECK("nor under the match", !strcmp(m, "-"));
+}
+
 
 // The drop reason rides at the end of the line; a newline or a control byte in a kick message
 // must not split it into a second, unparseable record.

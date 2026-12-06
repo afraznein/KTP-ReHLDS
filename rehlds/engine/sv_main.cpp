@@ -8304,6 +8304,18 @@ void KTP_NetFlush_f(void)
 	KTP_NetClientEmitAll(match, half, realtime);
 }
 
+// ktp_net_label [match] [half] -- relabels the open slice without closing it, so a disconnect
+// before the next flush is filed under the half it happened in. "-" clears it after a half ends.
+void KTP_NetLabel_f(void)
+{
+	if (!g_ktp_profiling_enabled || ktp_profile_net.value == 0.0f)
+		return;
+
+	const char *match = Cmd_Argc() > 1 ? Cmd_Argv(1) : "-";
+	const char *half = Cmd_Argc() > 2 ? Cmd_Argv(2) : "-";
+	KTP_NetFlushRemember(match, half, realtime);
+}
+
 // KTP: true while clients have been sent svc_setpause 1 and not yet 0.
 static bool s_ktp_pause_notice_sent = false;
 // KTP: a pause episode runs from the pause broadcast to the unpause broadcast.
@@ -10860,6 +10872,7 @@ void SV_Init(void)
 	Cvar_RegisterVariable(&ktp_profile_interval);
 	Cvar_RegisterVariable(&ktp_profile_net);
 	Cmd_AddCommand("ktp_net_flush", KTP_NetFlush_f);
+	Cmd_AddCommand("ktp_net_label", KTP_NetLabel_f);
 	Cvar_RegisterVariable(&ktp_profile_spike_threshold);
 	Cvar_RegisterVariable(&ktp_profile_steam_detail);
 	Cvar_RegisterVariable(&ktp_profile_spike_phase_share);
