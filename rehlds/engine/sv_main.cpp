@@ -1460,6 +1460,7 @@ void SV_WriteSpawn(sizebuf_t *msg)
 			return;
 		}
 		g_psv.paused = FALSE;
+		SV_KtpPauseEpisodeReset();
 	}
 	else
 	{
@@ -3417,6 +3418,9 @@ typedef struct rcon_failure_s
 	int num_failures;
 	float last_update;
 	float failure_times[MAX_RCON_FAILURES];
+	// KTP: this source's failure-audit budget, see SV_RconFailureAuditAllowed.
+	float audit_window_start;
+	int audits_in_window;
 } rcon_failure_t;
 
 rcon_failure_t g_rgRconFailures[MAX_RCON_FAILURES_STORAGE];
@@ -3647,6 +3651,8 @@ void SV_AddFailedRcon(netadr_t *adr)
 	{
 		r->shouldreject = FALSE;
 		r->num_failures = 0;
+		r->audit_window_start = 0.0f;
+		r->audits_in_window = 0;
 		Q_memcpy(&r->adr, adr, sizeof(netadr_t));
 	}
 	else if (r->shouldreject)
@@ -3718,12 +3724,17 @@ qboolean SV_CheckRconFailure(netadr_t *adr)
 // webhook limits — batch/dedup plugin-side, don't post per event.
 // Every refusal is counted, and the next allowed audit takes the count in
 // *suppressed, so one source's noise cannot hide another's attempts unseen.
+// The per-source cap is a window rather than a lifetime count, so a source
+// failing slowly and forever is still audited a few times a minute.
 double g_ktp_rcon_audit_last;
 uint32 g_ktp_rcon_audits_suppressed;
+double g_ktp_rcon_audit_flush_last;
+
+const float KTP_RCON_AUDIT_WINDOW = 60.0f;
 
 qboolean SV_RconFailureAuditAllowed(netadr_t *adr, uint32 *suppressed)
 {
-	const int AUDIT_PER_IP_FAILURE_CAP = 3;
+	const int AUDIT_PER_IP_PER_WINDOW = 3;
 
 	*suppressed = 0;
 	if (realtime - g_ktp_rcon_audit_last < 1.0)
@@ -3732,6 +3743,7 @@ qboolean SV_RconFailureAuditAllowed(netadr_t *adr, uint32 *suppressed)
 		return FALSE;
 	}
 
+	rcon_failure_t *source = NULL;
 	for (int i = 0; i < MAX_RCON_FAILURES_STORAGE; i++)
 	{
 		rcon_failure_t *r = &g_rgRconFailures[i];
@@ -3739,19 +3751,44 @@ qboolean SV_RconFailureAuditAllowed(netadr_t *adr, uint32 *suppressed)
 			break;
 		if (NET_CompareAdr(*adr, r->adr))
 		{
-			if (r->shouldreject || r->num_failures > AUDIT_PER_IP_FAILURE_CAP)
+			if (realtime - r->audit_window_start >= KTP_RCON_AUDIT_WINDOW)
+			{
+				r->audit_window_start = (float)realtime;
+				r->audits_in_window = 0;
+			}
+			if (r->shouldreject || r->audits_in_window >= AUDIT_PER_IP_PER_WINDOW)
 			{
 				g_ktp_rcon_audits_suppressed++;
 				return FALSE;
 			}
+			source = r;
 			break;
 		}
 	}
 
+	if (source)
+		source->audits_in_window++;
 	g_ktp_rcon_audit_last = realtime;
 	*suppressed = g_ktp_rcon_audits_suppressed;
 	g_ktp_rcon_audits_suppressed = 0;
 	return TRUE;
+}
+
+// KTP: a suppressed count otherwise waits for the next allowed audit, which a
+// lone slow source may never produce, and the Bad Rcon echo can be off.
+void SV_KtpFlushSuppressedRconAudits(void)
+{
+	if (!g_ktp_rcon_audits_suppressed)
+		return;
+	if (realtime - g_ktp_rcon_audit_last < KTP_RCON_AUDIT_WINDOW
+		|| realtime - g_ktp_rcon_audit_flush_last < KTP_RCON_AUDIT_WINDOW)
+		return;
+
+	uint32 n = g_ktp_rcon_audits_suppressed;
+	g_ktp_rcon_audits_suppressed = 0;
+	g_ktp_rcon_audit_flush_last = realtime;
+	Con_Printf("KTP: %u failed rcon attempts were not audited (throttled) since the last audited one\n", n);
+	Log_Printf("KTP: %u failed rcon attempts were not audited (throttled) since the last audited one\n", n);
 }
 
 #define RCON_RESULT_SUCCESS       0 // allow the rcon
@@ -7035,6 +7072,7 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
 	g_psv.time = 1.0f;
 	g_psv.state = ss_loading;
 	g_psv.paused = FALSE;
+	SV_KtpPauseEpisodeReset();
 	gGlobalVariables.time = 1.0f;
 
 	R_ForceCVars((qboolean)(g_psvs.maxclients > 1));
@@ -8268,6 +8306,9 @@ void KTP_NetFlush_f(void)
 
 // KTP: true while clients have been sent svc_setpause 1 and not yet 0.
 static bool s_ktp_pause_notice_sent = false;
+// KTP: a pause episode runs from the pause broadcast to the unpause broadcast.
+static bool s_ktp_pause_episode_open = false;
+static bool s_ktp_pause_episode_silent = false;
 
 // KTP: g_psv.paused is cleared for the body of a paused frame, so it alone answers
 // false inside the paused-HUD hook and the send path.
@@ -8283,19 +8324,27 @@ qboolean SV_KtpSpawnNeedsPauseNotice(void)
 	return (SV_KtpIsPaused() && s_ktp_pause_notice_sent) ? TRUE : FALSE;
 }
 
+// KTP: for a pause state change that tells no client, so the next pause
+// starts a new episode and a joiner is not told about one that ended.
+void SV_KtpPauseEpisodeReset(void)
+{
+	s_ktp_pause_episode_open = false;
+	s_ktp_pause_notice_sent = false;
+}
+
 // KTP: Helper function to broadcast pause state to clients
 // Respects ktp_silent_pause cvar - if enabled, skips sending svc_setpause
 void SV_BroadcastPauseState(qboolean paused)
 {
 	// Latch the silent mode per pause episode: the unpause must mirror
-	// whatever the pause sent. Reading the cvar fresh on unpause lets a
-	// mid-episode flip strand clients on the PAUSED overlay (loud pause,
-	// silent unpause) or send a stray svc_setpause 0.
-	static bool s_episodeSilent = false;
-	if (paused)
-		s_episodeSilent = (ktp_silent_pause.value != 0.0f);
+	// whatever the pause sent. Reading the cvar fresh on unpause, or on a
+	// repeated pause call, lets a mid-episode flip strand clients on the
+	// PAUSED overlay (loud pause, silent unpause) or send a stray svc_setpause 0.
+	if (paused && !s_ktp_pause_episode_open)
+		s_ktp_pause_episode_silent = (ktp_silent_pause.value != 0.0f);
+	s_ktp_pause_episode_open = (paused != FALSE);
 
-	if (s_episodeSilent)
+	if (s_ktp_pause_episode_silent)
 	{
 		s_ktp_pause_notice_sent = false;
 		Con_DPrintf("[KTP] Silent pause active - skipping svc_setpause broadcast (paused=%d)\n", paused);
@@ -9972,6 +10021,7 @@ void EXT_FUNC SV_Frame_Internal()
 
 	SV_RequestMissingResourcesFromClients();
 	SV_CheckTimeouts();
+	SV_KtpFlushSuppressedRconAudits();
 
 	// KTP: Profile - capture time after misc1 (RequestMissing + CheckTimeouts)
 	if (ktp_profiling)
