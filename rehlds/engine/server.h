@@ -518,6 +518,7 @@ void SV_BeginRedirect(redirect_t rd, netadr_t *addr);
 void SV_ResetRcon_f(void);
 void SV_AddFailedRcon(netadr_t *adr);
 qboolean SV_RconFailureAuditAllowed(netadr_t *adr, uint32 *suppressed);
+void SV_KtpFlushSuppressedRconAudits(void);
 qboolean SV_CheckRconFailure(netadr_t *adr);
 int SV_Rcon_Validate(void);
 extern const char KTP_RCON_PASSWORD_PLACEHOLDER[];
@@ -580,6 +581,7 @@ void SV_BroadcastPauseState(qboolean paused);  // KTP: Respects ktp_silent_pause
 extern int g_ktp_temporary_unpause;
 qboolean SV_KtpIsPaused(void);
 qboolean SV_KtpSpawnNeedsPauseNotice(void);
+void SV_KtpPauseEpisodeReset(void);
 void SV_BuildReconnect(sizebuf_t *msg);
 NOXREF void SV_ReconnectAllClients(void);
 void SetCStrikeFlags(void);
