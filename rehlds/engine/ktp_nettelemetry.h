@@ -164,7 +164,7 @@ qboolean KTP_NetClientSliceWanted(const client_t *cl);
 void KTP_NetClientEmitAll(const char *match, const char *half, double now);
 // One slot's slice, printed and restarted. `end` is appended as `end=<end>` when non-NULL.
 void KTP_NetClientEmitOne(int slot, const char *match, const char *half, const char *end, double now);
-// The match/half the last ktp_net_flush carried, while it is fresh; "-" otherwise. During a live
+// The match/half the last ktp_net_flush or ktp_net_label carried, while it is fresh; "-" otherwise. During a live
 // half the plugin flushes every 10 s, so a label older than KTP_NET_LABEL_FRESH_S means no live half.
 #define KTP_NET_LABEL_FRESH_S 15.0
 void KTP_NetFlushLabel(double now, const char **match, const char **half);
