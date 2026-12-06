@@ -10,6 +10,12 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
 
 ### Fixed
 
+- **A drop in the first 10 s of a live half is no longer filed as `prelive`, and a drop in the 15 s
+  after a half is no longer filed under it.** A disconnect's `net_client` slice takes the label of
+  the last `ktp_net_flush`, which at go-live is the `prelive` flush and after a half is that half's
+  closing flush. New server command `ktp_net_label <match> <half>` sets the label without closing
+  the open slice (`ktp_net_label - -` clears it); KTPCvarChecker sends it after both flushes. Without
+  the plugin change nothing differs.
 - **`appversion.h` is rewritten when only the commit changes.** `appversion.sh` and
   `appversion.bat` compared only the version string, which carries the commit count, so a build
   after an amend or on a sibling branch at the same count kept the previous commit's
