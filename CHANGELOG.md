@@ -62,6 +62,13 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
   once every instance runs this engine. The audit hook still receives the unredacted command, as
   before. Upstream code touched: the two log lines in `SV_Rcon` and the console echo in
   `Con_Printf_internal`.
+
+## [KTP-ReHLDS `3.22.0.1128`] - 2026-12-01
+
+Fielded as `3.22.0.1128-dev`, built from `4a924087f`.
+
+### Fixed
+
 - **A paused frame no longer sends to a client every frame while its reliable message is unacked.**
   `SV_SendClientMessages` forced a send during the temporary unpause whenever
   `netchan.message.cursize > 0` and reset `netchan.cleartime` to bypass the rate limit. But
@@ -70,16 +77,19 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
   included) got a datagram on every server frame with its `rate` ignored. Both arms are gone, so
   the send path is upstream's again: `next_messagetime` delivers chat during a pause within one
   update interval. Upstream code touched: the two KTP blocks in `SV_SendClientMessages` are removed.
+
 - **`IRehldsServerData::IsPaused()` answers true inside a paused frame**, including in the
   `SV_UpdatePausedHUD` hook and the send path, where `g_psv.paused` is cleared for the body of
   the frame. It now reads `g_psv.paused || g_ktp_temporary_unpause` (`SV_KtpIsPaused`).
   **`SetPaused()` now clears the temporary-unpause flag** the way `SetServerPause` does, so a
   `SetPaused(false)` made during a paused frame is no longer undone at frame end. Nothing calls
   either today.
+
 - **A retouch raised during the physics entity loop is applied again.** `SV_Physics` hoisted
   `gGlobalVariables.force_retouch` into a local before the loop, so a think that enabled a trigger
   (`force_retouch++`) relinked nothing for the rest of the loop, and the counter was then
   decremented to 0, losing the retouch. The global is read per entity again, as upstream does.
+
 - **The `+m` dirty marker catches staged and new files.** `appversion.sh` and `appversion.bat`
   used `git ls-files -m`, which sees only working-tree edits against the index, so a build with
   `git add`ed or new files was stamped as the clean commit. Both now use
@@ -90,11 +100,13 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
 
 - **The boot banner prints the commit.** `Version: <APP_VERSION> (<date>) commit <sha>`, so
   `console.log` records which commit started next to the md5 check.
+
 - **A client that spawns during a pause is told the server is paused, if the others were.**
   `SV_WriteSpawn` writes `svc_setpause 1` into the spawning client's signon when the server is
   paused and the last pause notice actually sent to clients was a pause
   (`SV_KtpSpawnNeedsPauseNotice`). Under `ktp_silent_pause` nothing is sent, so a silent pause
   stays silent for a late joiner too. Upstream left this as a TODO in `Host_TogglePause_f`.
+
 - **Failed-rcon audits dropped by the throttle are counted.** `SV_RconFailureAuditAllowed`
   counts every refusal (global 1/s cap and per-IP cap) and hands the count to the next audit
   that is allowed, which prints it on the console and the L-log just before the audit hook fires:
@@ -105,6 +117,7 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
 
   The line is printed before the packet redirect, so it never reaches the prober. HLStatsX
   ignores it (no parser matches a line starting `KTP:`).
+
 - **Each loaded extension's md5 is printed at boot**, after `Extension loaded:`, the way the game
   DLL's is: `KTP-REHLDS: extension md5 <hex>, <path>` (`unreadable` if the file cannot be read
   back). It reuses the door guard's stdio hash.
@@ -119,6 +132,10 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
   `Host_FilterTime` tolerance comment states the property instead of wrong arithmetic; the
   `-absgrid` loop comment says the loop does run back to back after an overrun (cheap, because
   `Host_FilterTime` rejects those iterations).
+
+## [KTP-ReHLDS `3.22.0.1126`] - 2026-11-22
+
+Fielded as `3.22.0.1126-dev`, built from `5ca4a99f7`.
 
 ### Added
 
@@ -197,6 +214,12 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
   is not the pinned build stays unavailable, a pinned liblist file never consults the target, and
   an unresolved target keeps Metamod's md5.
 
+## [KTP-ReHLDS `3.22.0.1116`] - 2026-11-14
+
+Fielded as `3.22.0.1116-dev`, built from `2b5fd92bb`.
+
+### Added
+
 - **`push:` episodes mean something again under `ktp_pusher_step_hz`, and a new `blocked_ms=`
   field reads the same at any step rate.** An episode was a run of blocks on the same or the
   next frame. A stepped door moves only once per step, so a door held shut blocks once a step,
@@ -221,6 +244,12 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
   episode per step, the fleet's reading), a swing-back half a second later (a second episode),
   both edges of the gap, and a rotate+move frame counted once.
 
+## [KTP-ReHLDS `3.22.0.1110`] - 2026-11-10
+
+Fielded as `3.22.0.1110-dev`, built from `3afce0d6c`.
+
+### Added
+
 - **Fixed-rate pusher stepping, behind `ktp_pusher_step_hz` (default `0`, off).**
   Doors advance by `host_frametime` every server frame, so on a ~1 ms frame they move
   in 0.1° slivers, and a door that is blocked reverses by one sliver per frame — a
@@ -241,6 +270,77 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
   1 ms frames finishing on the same angle in under a hundred pushes.
 
   Arming it changes what the `push:` record counts. Freeze a baseline first.
+
+### Fixed
+
+- **A `net_client:` slice with no packets is printed instead of skipped, so a client that
+  stops sending leaves rows rather than a hole.** `KTP_NetClientEmitOne` required
+  `c->packets`, and a client that is timing out sends none. Its 10 s slices were therefore
+  dropped for the whole stall, and so was the `end=disconnect` slice when the timeout
+  finally dropped it, which is the slice the disconnect path was added to keep. In
+  `ktp_net_clients` this showed up as one player's rows stopping for 30 to 121 s inside a
+  half and resuming with nothing marking the gap. The engine's own client count dipped
+  by one across each of those holes.
+
+  The decision is now `KTP_NetClientSliceWanted`: connected, not a proxy, not a bot.
+  An empty slice prints `pkts=0` with zero percentiles (`KTP_HistPercentile` returns 0 on
+  an empty histogram), `pps=0.0` and `cmds_pkt=0.00`. Consumers that average a field across
+  a player's slices will now see those zeros, where before they saw no row at all.
+
+## [KTP-ReHLDS `3.22.0.1103`] - 2026-11-08
+
+Fielded as `3.22.0.1103-dev`, built from `4c73a83d9`.
+
+### Added
+
+- **`appversion.sh` refuses the build when it cannot determine its own commit.** Every git
+  call in it had a silent fallback, so a build with no readable history wrote
+  `APP_VERSION "3.22.0.0-dev"` with an empty `APP_COMMIT_SHA`, `make` returned 0, and
+  `build_linux.sh` printed `BUILD COMPLETE!` and `[KTP-BUILD] OK` over it. The engine was
+  functionally correct and provenance-blind, and because identity here is the md5 and never
+  the banner, every identity check passed it — the only tell was a **zero build number**,
+  caught by reading `3.22.0.0-dev` against a fielded `3.22.0.1076-dev`.
+
+  `check_git_provenance()` probes `rev-parse --verify HEAD` and `rev-list --count HEAD` and
+  exits 1 when either comes back empty or the count is `0`, which fails the `appversion`
+  CMake target before anything is compiled. It prints git's own stderr, because that is the
+  only place the cause is visible.
+
+  `REHLDS_ALLOW_NO_GIT=1` is the deliberate escape for a build outside any checkout (source
+  tarball, vendored copy). It prints the entire refusal anyway and stamps
+  `APP_VERSION "3.22.0.0-nogit"` with `APP_COMMIT_SHA "nogit"`, so the artifact says what it
+  is instead of carrying a number that reads like a real one.
+
+  ⚠️ The condition that found this — a Windows git worktree built through WSL, whose `.git` is a
+  **file** holding a Windows gitdir path that git inside WSL reads as relative — is documented
+  in `CLAUDE.md` § Build provenance. The doubled path in the resulting `fatal:` is the diagnosis.
+
+- **The provenance gate now rejects a shallow clone, and covers the MSVC path.** That gate shipped
+  with two holes named in its own PR rather than left to be found; these are both of them.
+
+  `git rev-list --count` answers **1** in a `--depth=1` clone instead of failing, so a gate that
+  rejected only `0` let it through and stamped `3.22.0.1-dev` -- measured against the `3.22.0.1097-dev`
+  the same tree reports with its history intact. A build number that is wrong but plausible is worse
+  than a zero, because the zero was the only tell anyone had. `check_git_provenance()` now also reads
+  `rev-parse --is-shallow-repository` and requires a count above 1, and the refusal names
+  `git fetch --unshallow` / `fetch-depth: 0` as the remedy. That probe is blank on git before 2.15,
+  where the count floor still catches `--depth=1`.
+
+  No job in this repo was affected: everything that reaches the version step -- `windows` and `linux`
+  in `build.yml`, `engine-unittests` and `build-linux` in `ktp-ci.yml` -- already sets `fetch-depth: 0`.
+  The four checkouts that do not are in `header-drift` and `console-thread-safety`, and neither job runs
+  cmake, `build.sh` or msbuild. The hole was latent here and live for anyone cloning, which is why it is
+  closed in the gate and not by editing workflows.
+
+  `appversion.bat` still carried the original silent fallbacks, and
+  `rehlds/version/msvc/version.vcxproj` calls it on every `ReHLDS.sln` build. It now refuses on the same
+  three conditions, with the same wording and the same `REHLDS_ALLOW_NO_GIT=1` escape.
+
+## [KTP-ReHLDS `3.22.0.1094`] - 2026-11-04
+
+Fielded as `3.22.0.1094-dev`, built from `f2005440c`.
+
+### Added
 
 - **A report-only containment probe for pushers, behind `ktp_pusher_contain_report`.**
   A blocked push is already counted — `pfnBlocked` fires, the engine reverts both
@@ -310,6 +410,200 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
     gets its own header and name, so the frozen `ktp_rewind_v1` layout is not edited. CI
     byte-diffs the KTPAMXX mirror the same way, warning (not failing) until KTPAMXX carries
     the file.
+
+### Verified — a multi-second client stall is the norm, the flood kick is its consequence, and "Atlanta-only" is refuted
+
+Two live player reports closed as negative findings on 2026-11-03. **Nothing in the engine
+changes.** Both are recorded because the obvious next step for either is a measurement that cannot
+be made; the durable halves are in `CLAUDE.md`.
+
+**Stalls are the ordinary case, not the symptom.** Across **1,050** per-client disconnect summaries
+from non-kicked clients on the same hosts, the p95 of each client's worst move-packet gap ran
+**2.9-3.8 s** by host while the servers held **~999 fps**. A reported 1-2 s freeze is inside that
+distribution, and the server was not behind during it.
+
+**The single flood kick in the retained window pairs with one of those summaries, and the pairing is
+what settles the direction.** Atlanta 27015, 2026-11-01 15:09:10: an ordinary client at ~91 packets
+a second and exactly one command per packet, an **18,765 ms** longest move-packet gap, kicked when
+the packet that ended the gap arrived. ✅ **Control: the worst gap among all 1,050 non-kicked
+summaries was 14,475 ms** — the kicked client's gap exceeds every one of them, so a long gap is not
+a property the kicked and the un-kicked share. ✅ `gap_max_ms` caps at 65,535 ms, so neither figure
+is a saturation.
+
+🔑 **The direction comes from the code rather than the correlation.** `SV_ParseMove` hands the
+limiter `numcmds + net_drop` and `net_drop` is the sequence gap, so the stall is itself the thing
+that exceeds the ceiling. The freeze is primary and the kick is downstream of it. There is no flood,
+and no queue of commands anywhere to look for.
+
+⛔ **Both `*_punish` values reading `-1` is a config property, not an engine default.** All four
+default to `5` minutes in `rehlds_security.cpp`, where `< 0` selects the kick branch and `>= 0`
+auto-bans; the `-1` comes from `dodserver.cfg`. Since `3.22.0.930` the ban branch is no longer a
+silent no-op, so that is a live prerequisite rather than a historical note.
+
+⛔ **Two measurements that look available and are not.** The limiter's measured rate is printed only
+by `Con_DPrintf`, which needs `developer != 0`, and `developer` is `0` on all 24 — the log keeps the
+drop reason and not the rate. And console retention floors at **2026-10-13** fleet-wide, so the
+reported 2026-09-12/13 onset window cannot be read, now or later.
+
+**"Atlanta-only" is refuted for the second time, and on a different window than the first.**
+Timeouts as a share of all client drops over 2026-10-13 to 2026-11-03: Dallas **7.47%**, Atlanta
+**5.51%**, Chicago **5.45%**, New York **4.69%**, Denver **2.99%**; Atlanta against the rest of the
+fleet **4.84%**, and the lowest of the three busy regions on overflow per session. ⚠️ A raw timeout
+count tracks how much a region is played and will always name the busiest one, which is the shape
+the original claim had. A separately root-caused crash in the same period — a map distributed
+without its models — does not cover the reporter's dates and is not its explanation.
+
+### Documentation — four facts the pusher work paid for that only the PR bodies held
+
+**Nothing in the engine changes.** All four were measured while building
+`ktp_pusher_clock_quantize` and `ktp_pusher_contain_report`; each one is a conclusion a later reader
+of this code would get wrong by default, and each lived only in a PR body or a merged diff. The
+durable halves are now in `CLAUDE.md`.
+
+**`FCVAR_ARCHIVE` cannot persist a cvar in this binary, and reaching for it is the obvious move.**
+It is read in exactly one place — `Cvar_WriteVariables`, which is `NOXREF` — and both callers are
+inside `#ifndef SWDS`, the second also returning early on `g_pcls.state == ca_dedicated`, while
+`SWDS` is a compile definition of the engine target. Setting it advertises persistence that does not
+exist. `FCVAR_SERVER` is the only flag with a live effect here; persistence is `dodserver.cfg`,
+because a `changelevel` re-execs it and discards an rcon set.
+
+**`KTP_PusherClockStep` has no floor on purpose, and adding the obvious one is a regression.** One
+return value is both the clock advance and the push distance, so no single number serves both: at
+the threshold one ulp of the clock is `0.00390625 s` against a `0.001 s` frame, so a floor at one ulp
+would run the clock and the push nearly four times fast, in the exact regime the quantize protects.
+Handing back the raw `movetime` degrades to upstream behaviour instead, which for a cvar-gated change
+is the safe direction. The branch needs one entity's own clock past `2^15 s` at 1000 fps, and that
+clock advances only while its entity moves or waits and resets at every map load.
+
+**A linear pusher repays clock drift with a traced move and a rotating one does not.** The SDK's
+`CBaseToggle::LinearMoveDone` measures the residual and, above `0.03125` — the same 1/32 unit as
+`DIST_EPSILON` — re-issues the move, which runs back through the pusher and therefore traces, pushes
+and can block; `AngularMoveDone` assigns `m_vecFinalAngle` and returns. So the clock bug applies to
+every `MOVETYPE_PUSH` entity while its visible consequence is structurally confined to rotating
+ones — an independent reason for the same locus the map content already pointed at. No patch is
+available on this leg: `KTPhlsdk` is what modules are built against, not the source of the shipped
+game library.
+
+**This repo mixes line endings within itself.** `rehlds/engine/sv_phys.cpp` and `sv_phys.h` are CRLF
+throughout; `sv_main.cpp`, `ktp_pushtelemetry.h`, this file and `CLAUDE.md` are LF. An
+LF-normalising write to either `sv_phys` file rewrites every line and buries the change it was
+making — which is a live hazard, since the pusher work lives in exactly those two files.
+
+### Fixed
+
+- **The command-rate average check reads the *burst* cvar to decide whether it is
+  switched off, so neither `max_avg` cvar can disable the check it names and either
+  `max_burst` cvar silently disables two checks instead of one.**
+  `CMoveCommandRateLimiter::CheckAverageRate` and
+  `CStringCommandsRateLimiter::CheckAverageRate` both guarded on
+  `..._max_burst.value <= 0.0f` while comparing against `..._max_avg.value`. The
+  burst halves guard on their own cvar, so `<= 0` disabling a check is the
+  established convention here; the average halves were reading the wrong one.
+
+  Both directions matter and both are reachable from a plain config edit. Setting
+  `sv_rehlds_movecmdrate_max_avg 0` to switch the average limiter off left it armed
+  and comparing every client's rate against zero, so each active client exceeded the
+  limit at the next half-second tick and was kicked or auto-banned — the whole server
+  emptied. Setting `sv_rehlds_movecmdrate_max_burst 0` to drop only the burst check
+  also disarmed the average one, leaving no command-rate protection while the average
+  cvar still read as a live limit. The string-command limiter had the same pair.
+
+  Each guard now reads the cvar whose threshold the function enforces. No behaviour
+  changes while both cvars are positive, which is every configuration that was not
+  already hitting one of the two faults.
+
+- **A pusher's own clock ticks at a different rate than its push moves, so a door
+  arrives at its think time off the angle that was planned.** `pev->ltime` is a float
+  that runs for as long as the entity keeps moving or waiting, and `SV_PushMove` /
+  `SV_PushRotate` advance it with `ltime += movetime` while deriving the push itself
+  from the unrounded `movetime`. Past a few hundred seconds the clock cannot hold
+  `ltime + movetime`, and because every step is the same size the loss is not noise —
+  the clock advances by `round(movetime / ulp) * ulp` every frame, a fixed ratio. The
+  game DLL's `AngularMoveDone` then assigns the final angle directly, without pushing
+  anyone, so whatever the swing overshot or undershot is given back as a jump that
+  moves no player.
+
+  `ktp_pusher_clock_quantize 1` quantizes `movetime` to what the clock can represent
+  at its current magnitude before either push call, so the push distance and the clock
+  advance agree. Default `0`; the `0` path is byte-for-byte the previous one.
+
+  The size is set by where `movetime` falls on the clock's resolution, which is why
+  this is a high-frame-rate problem. Simulating the engine's own loop for a 90 degree
+  swing of a 100 deg/s door — every `func_door_rotating` in the live rotation — a 1 ms
+  frame ends **+2.16 degrees** past the planned angle at a clock of 513 s and **-0.63
+  degrees** short of it at 400 s; the sign flips at 512 s because `0.001 / ulp` rounds
+  down above the boundary and up below it. A 10 ms frame at the same clocks stays
+  inside 0.09 degrees, and the quantized path inside 0.01 degrees at both rates.
+
+  ⚠️ **The two-line form of this fix compiles to nothing here.** `float newl = ltime +
+  movetime; movetime = newl - ltime;` returns `movetime` unchanged at `-O2` and above,
+  because the engine is 32-bit with GCC's default `-mfpmath=387`: the sum stays in an
+  80-bit x87 register and the rounding being measured never happens. Measured against
+  `-mfpmath=sse`, which quantizes at every level. The `volatile` store in
+  `KTP_PusherClockStep` is the mechanism, not a style choice — removing it changes the
+  shipped `engine_i486.so` md5 and reds the swing test eight times.
+
+  Blocked pushes were checked: both `SV_PushMove` and `SV_PushRotate` undo with
+  `ltime -= movetime` on the same parameter they were handed, so a blocked door backs
+  the quantized amount out and lands on exactly the clock it started from. The
+  shortened final step, `thinktime - ltime`, is already representable and comes back
+  from the quantizer unchanged, so the clock still lands exactly on `thinktime`.
+  `SV_Physics_Pusher` is the only caller of either push function, so one call site
+  covers sliding and rotating pushers both.
+
+  Applies to every `MOVETYPE_PUSH` entity, not only doors. Untested on a live
+  1000-fps server: `ktp_pusherclock_tests.cpp` pins the arithmetic and a simulation of
+  the physics loop, which is not the same as watching a door.
+
+  **No floor on `movetime`, and that is the decision rather than an omission.** When the
+  step quantizes to zero the function hands back the raw `movetime`, which is the
+  unfixed upstream path — the guarded build degrades to the engine's own behaviour
+  instead of preventing both branches. A floor cannot be expressed here: the one return
+  value is both the clock advance and the push distance, and the branch exists precisely
+  where no single number serves both. Flooring to one ulp of the clock at the threshold
+  would advance `ltime` by 0.00390625 s for a 0.001 s frame — a clock running 3.9x fast
+  and a push 3.9x too long, a new defect in exactly the regime the fix protects. Making
+  both branches unreachable means separating the two quantities through `SV_PushMove`,
+  `SV_PushRotate` and `SV_Physics_Pusher`, which changes the physics rather than the
+  clock bookkeeping.
+
+  The branch is also unreachable on this fleet. `step` vanishes when `movetime` falls
+  below half the clock's resolution, so at 1000 fps it needs `ltime` at 32768 s and at
+  100 fps at 262144 s — 9.1 hours and 3 days of one entity's own clock, which resets at
+  every map load. Degrading to upstream is the safe direction for a cvar-gated change:
+  the guarded path cannot be worse than the unguarded engine, so arming the cvar
+  introduces no failure mode of its own.
+
+## [KTP-ReHLDS `3.22.0.1076`] - 2026-10-30
+
+Fielded as `3.22.0.1076-dev`, built from `4fedf6454`.
+
+No entry of its own. Code changes: `git log feb155bcc..4fedf6454`.
+
+## [KTP-ReHLDS `3.22.0.1073`] - 2026-10-25
+
+Fielded as `3.22.0.1073-dev`, built from `feb155bcc` (the main commit at that build number; the base
+was not recorded).
+
+No entry of its own. Code changes: `git log 9a3113e7b..feb155bcc`.
+
+## [KTP-ReHLDS `3.22.0.1071`] - 2026-10-24
+
+Fielded as `3.22.0.1071-dev`, built from `9a3113e7b`.
+
+No entry of its own. Code changes: `git log 44f859f4d..9a3113e7b`.
+
+## [KTP-ReHLDS `3.22.0.1069`] - 2026-10-19
+
+Fielded as `3.22.0.1069-dev`, built from `44f859f4d`.
+
+No entry of its own. Code changes: `git log 9c61f2ae5..44f859f4d`.
+
+## [KTP-ReHLDS `3.22.0.1065`] - 2026-10-13
+
+Fielded as `3.22.0.1065-dev`, built from `9c61f2ae5`.
+
+### Added
 
 - **`Proxy::FlushDemoBuffer` now says which of its no-write paths it took.** The flush has
   written **zero** frames to every demo the patched proxy has produced since it was deployed,
@@ -394,6 +688,184 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
     sets it, and want equals depth whenever bit2 is clear. KTP CI byte-diffs the header
     against KTPAMXX's `public/resdk/engine/ktp_rewind_api.h` once KTPAMXX carries it.
 
+### Fixed
+
+- **`Con_DebugLog` was an unsynchronized write reachable from the Steam background
+  thread on every failed `sendto()`, 34 lines below the comment forbidding exactly
+  that.** `sv_steam3.cpp`'s send loop calls `NET_SendPacket`, whose failure path takes
+  the `g_pcls.state == ca_dedicated` branch on every dedicated server and calls
+  `Con_Printf`. With the rcon-redirect capture gated on `KTP_IsGameThread()` since
+  `.931`, an off-thread print lands in `Con_Printf_internal`'s `else` branch, and that
+  branch calls `Con_DebugLog("qconsole.log", ...)` whenever `con_debuglog` is set —
+  which `-condebug` makes the fleet default. Three pieces of shared state were exposed
+  there: a `static char data[8192]` format buffer two threads could interleave into, a
+  `static FILE*` plus `static char[MAX_PATH]` path cache whose reopen branch could
+  `FS_Close` a handle another thread was writing through, and the engine FS layer
+  itself, which is not thread-safe against main-thread map loads — the reason the
+  `.927` async log writer owns its own `FILE*` through plain stdio.
+
+  A thread-identity gate cannot close this, which is why the `.931` gate did not: the
+  off-thread line reaches that branch *because* the capture is gated, so gating harder
+  only discards the diagnostic — and a failed Steam `sendto()` is exactly the event
+  someone would later want logged. The write is kept and made safe instead:
+
+  - The format buffer moves to the stack. Removing that `static` is the line that
+    actually fixes the interleaving.
+  - The handle is opened once and published with a release store, read with an acquire
+    load, and never reopened. `s_condbgName` is written before that store and never
+    again, so an acquire-load of the handle makes the name stable for every reader.
+  - `FS_Open`/`FS_Close` are confined to the game thread, because opening walks the
+    search paths and mutates the filesystem's open-file list. **Writing is not the
+    same, and that is what keeps this small:** `FS_FPrintf` and `FS_Flush` reach only
+    that handle's own `FILE*` (`FileHandle_t` *is* `FILE*`), so they are exactly as
+    thread-safe as the stdio calls underneath them and need no gate.
+  - The destination is therefore byte-identical to before. An earlier cut of this fix
+    resolved the path with `FS_GetLocalPath` and took a raw `fopen`; that is wrong and
+    is now warned against at the call site. `FS_Open("at")` writes to the first search
+    path that *allows writing*, while `FS_GetLocalPath` returns the first one a `stat`
+    *hits*, pack files included — so the two disagree as soon as a `qconsole.log`
+    exists earlier in the search order, silently moving the file HLStatsX tails, and a
+    pack hit yields a `<path>pak0.pak/qconsole.log` that `fopen` can never open, losing
+    every line for the session.
+  - Lines lost for any reason are counted on a new `condbg_drops=` field: an off-thread
+    print before the handle existed, a failed open, or a failed write. Counting the
+    failed *open* matters most — without it a `qconsole.log` that is never written
+    reports zero and reads as perfect health. Appended *after* `writer_alive=` on the
+    `[KTP_PROFILE] io:` line so no existing field shifts position. Nonzero is also the
+    only in-engine evidence that a background thread has printed at all.
+  - A call with a `file` other than the published one — which no shipped caller makes,
+    every one passes `"qconsole.log"` — takes a per-line open/write/close on the game
+    thread instead of reopening the cached handle, opening the same way the cached path
+    does so both land in one place.
+
+  Observable behaviour is unchanged: same call, same handle semantics, same per-line
+  flush, so a tail-based reader still sees lines immediately.
+
+  ⚠ For a line the GAME thread prints. An off-thread one is now refused and counted
+  rather than taking `FS_Open` itself, so a `qconsole.log` line count is not comparable
+  across this cut — fewer lines after it, and interleaved ones before.
+
+  The off-thread guarantee holds for a background thread joined before the filesystem
+  is released. `Steam_Shutdown()` runs only via `Host_ShutdownServer`, which
+  early-returns while `g_psv.active` is false, so a teardown in the window between
+  `Steam_Activate()` and `g_psv.active = TRUE` leaves the thread unjoined and writing
+  through a dead handle — unchanged by this fix, and stated at the call site rather
+  than implied away.
+
+  **Not fixed here, and deliberately:** the write is still synchronous on the game
+  thread. That is the separate latency exposure recorded as a known limitation in
+  `CLAUDE.md` (`conprintf_worst=` ~4.2 ms/week worst), and offloading it onto the
+  `.927` ring is a larger cut than the race needed — the ring's writer owns one
+  `FILE*` bound to a `Log_Open` session, so a second sink means either a second thread
+  or a lifecycle change to the hottest log path on the fleet. The correctness half does
+  not depend on it.
+
+  **Whether this has ever fired in production is not established by this change.**
+  `grep -c 'NET_SendPacket: ERROR:'` across the 24 hosts' logs is the read that would
+  say, and it is an operator read. If it is zero over a long window this is a
+  latent-correctness fix, and it should be priced that way.
+
+  Incidental, found while editing the adjacent lines and corrected in the same change:
+  two comments named the wrong sink for `g_ktp_file_io_frame` / `file_worst=`
+  (`sv_main.cpp` at the `io:` print and `sv_log.cpp` at the extern). That timer wraps
+  the **server L-log** write — `FS_FPrintf((FileHandle_t)g_psvs.log.file, ...)` or its
+  ring enqueue — and both comments said `qconsole.log`, which is a different sink and
+  is `conprintf_worst=`. `CLAUDE.md`'s field list already described it correctly, so
+  the defect was in the code comments only. It mattered more after this change, which
+  removes the last `FS_FPrintf` to `qconsole.log` and would have left the comments
+  naming a call that no longer exists.
+
+### Documentation
+
+- **README said `ktp_profile_spike_phase_share` is "set in no shipped `.cfg`" and that
+  went stale the moment the config repos merged it.** `KTPInfrastructure`#687
+  (`config/online/dodserver.cfg.example`) and `KTPDoDServerConfig`#20 (its canonical twin)
+  both now persist the cvar at the engine default `0.25`, which this README itself asked
+  for: *"to make `0` durable, write it into `dodserver.cfg`"*. Making it durable is now
+  editing that line rather than adding it. Also replaces *"reverts at the next restart"* in
+  the cvar table — the revert happens at the next `changelevel`, which re-execs the config
+  and reports nothing, and that is sooner and quieter than a restart. ⛔ States the half a
+  merged template does not reach: a running instance execs its own `dodserver.cfg`, pushed
+  from a distributor on the KTP fleet, so the value arriving on a server is a deploy.
+
+### CI
+
+- **The cross-thread console rule now reds CI instead of being written down.**
+  `sv_steam3.cpp` has carried *"the Steam thread must never reach `Con_Printf`"*
+  since `.913`, and 34 lines below it the thread's send loop called
+  `NET_SendPacket`, whose `ca_dedicated` failure branch logs through exactly that
+  path. The comment was true, documented, and violated by the same file pair for
+  eighteen builds; the race itself is closed above, but nothing made the rule
+  fail when it is broken — which is why a comment was not enough the first time.
+
+  `.github/scripts/con_thread_safety.py` (job *Cross-thread console invariants*)
+  reds on:
+
+  - the buffer `Q_vsnprintf` writes into not being declared inside
+    `Con_DebugLog`'s body — anchored to that buffer rather than to the absence of
+    `static` in the body, because **moving the declaration to file scope restores
+    the shared buffer in full and leaves the body with no statics at all**;
+  - a handle that is not `std::atomic`, published without a release store, read
+    without an acquire load, or stored as anything but the handle just opened —
+    all checked **per access and per statement**, so one platform arm cannot pass
+    on the other's token and an 80-column wrap is not a missing memory order;
+  - the cached handle being **closed or un-published**. This is the
+    use-after-free the design forbids, and *"the write failed, so close it and
+    let the next line reopen"* is what the mistake looks like when someone means
+    well;
+  - any `FS_Open`-family or raw `open` call reached with no `KTP_IsGameThread()`
+    refusal ahead of it — the refusal must actually **return**, because keeping
+    the test and the counter while deleting one `return;` re-opens the off-thread
+    path and is the cheapest possible regression;
+  - an off-thread refusal that does not increment `g_ktp_condbg_drops`, and the
+    write through the cached handle not being tested with a failure counted;
+  - an `FS_GetLocalPath` + raw `fopen` swap;
+  - an rcon-redirect capture in `Con_Printf_internal` not gated on the game
+    thread, in **whatever order** the condition is written;
+  - `g_ktp_conio_*` not atomic **at their definition** — an `extern` declaration
+    satisfies a substring search while the real definition is unchecked — or
+    `condbg_drops=` no longer printed from that counter on the `io:` line;
+  - a `Con_Printf`/`Con_DPrintf`/`Con_DebugLog`/`Con_SafePrintf`/`Sys_Printf` in
+    **any** body the Steam thread reaches: the thread function, the refresh
+    publisher it calls, the callback enqueue, and the `On*` handlers this file
+    documents as *"called from background thread via Steam API"*. The `.913` bug
+    was a violation one frame **down** from the comment, so a rule reading only
+    the thread body would mechanize the one shape of the bug that did not happen
+    — and banning `Con_Printf` while leaving `Sys_Printf`, which it funnels into,
+    is a one-token bypass;
+  - deletion of the note above the send site that names the one deliberate
+    exception.
+
+  Controls, so a blind run cannot pass: each file must be found and clear a size
+  floor, each body must be located and **closed** and non-trivial, handle
+  accesses and refusals must be present in plausible numbers, and the body finder
+  must **refuse** a name that is not in the file. A rule with nothing to judge
+  raises, and every raise — plus any unexpected exception — exits **2**, not 1,
+  so a dead probe is never confusable with a verdict. Comments are stripped
+  **statefully** (shared with `rehlds_api_prefix.py`): a per-line regex lets a
+  brace inside a multi-line comment close a body early, after which every rule
+  judges a prefix of the function and the gate reports that all invariants hold
+  over code it never read. `#if 0` blocks are treated as dead.
+
+  `--selftest` mutates the real sources in a temp tree **per assertion** and
+  asserts each mutation is rejected, each legitimate refactor is not, and the
+  unmutated copy passes; CI runs it before the verdict, because a gate nobody has
+  watched fail is not a gate. Real sources rather than a fixture on purpose: a
+  fixture is simpler than production and stops catching the shapes production
+  has.
+
+  ⚠️ A red here informs until the job is added to `main`'s required status checks
+  beside the header-drift one.
+
+  Source-only — no engine binary change, so no version bump.
+
+## [KTP-ReHLDS `3.22.0.1030`] - 2026-09-29
+
+Fielded as `3.22.0.1030-dev`, built from `d9880f647` (the main commit at that build number; the base
+was not recorded). The earliest fielded build after `.931` on record, so an entry here may have
+reached the fleet in an earlier build.
+
+### Added
 
 - **`[KTP_PROFILE] push:` — pushers that failed to move because something was in the way.**
   Players report getting stuck in doors as they open or shut, and until now that left no
@@ -815,84 +1287,6 @@ character**, so the silence was unfalsifiable. `LagcompMaskPredicate` now pins i
 `lw=0` and `lc=0` each raise the bit, `1/1` does not, the bit is sticky across the
 interval, and a new connection in a reused slot does not inherit it.
 
-### Verified — a multi-second client stall is the norm, the flood kick is its consequence, and "Atlanta-only" is refuted
-
-Two live player reports closed as negative findings on 2026-11-03. **Nothing in the engine
-changes.** Both are recorded because the obvious next step for either is a measurement that cannot
-be made; the durable halves are in `CLAUDE.md`.
-
-**Stalls are the ordinary case, not the symptom.** Across **1,050** per-client disconnect summaries
-from non-kicked clients on the same hosts, the p95 of each client's worst move-packet gap ran
-**2.9-3.8 s** by host while the servers held **~999 fps**. A reported 1-2 s freeze is inside that
-distribution, and the server was not behind during it.
-
-**The single flood kick in the retained window pairs with one of those summaries, and the pairing is
-what settles the direction.** Atlanta 27015, 2026-11-01 15:09:10: an ordinary client at ~91 packets
-a second and exactly one command per packet, an **18,765 ms** longest move-packet gap, kicked when
-the packet that ended the gap arrived. ✅ **Control: the worst gap among all 1,050 non-kicked
-summaries was 14,475 ms** — the kicked client's gap exceeds every one of them, so a long gap is not
-a property the kicked and the un-kicked share. ✅ `gap_max_ms` caps at 65,535 ms, so neither figure
-is a saturation.
-
-🔑 **The direction comes from the code rather than the correlation.** `SV_ParseMove` hands the
-limiter `numcmds + net_drop` and `net_drop` is the sequence gap, so the stall is itself the thing
-that exceeds the ceiling. The freeze is primary and the kick is downstream of it. There is no flood,
-and no queue of commands anywhere to look for.
-
-⛔ **Both `*_punish` values reading `-1` is a config property, not an engine default.** All four
-default to `5` minutes in `rehlds_security.cpp`, where `< 0` selects the kick branch and `>= 0`
-auto-bans; the `-1` comes from `dodserver.cfg`. Since `3.22.0.930` the ban branch is no longer a
-silent no-op, so that is a live prerequisite rather than a historical note.
-
-⛔ **Two measurements that look available and are not.** The limiter's measured rate is printed only
-by `Con_DPrintf`, which needs `developer != 0`, and `developer` is `0` on all 24 — the log keeps the
-drop reason and not the rate. And console retention floors at **2026-10-13** fleet-wide, so the
-reported 2026-09-12/13 onset window cannot be read, now or later.
-
-**"Atlanta-only" is refuted for the second time, and on a different window than the first.**
-Timeouts as a share of all client drops over 2026-10-13 to 2026-11-03: Dallas **7.47%**, Atlanta
-**5.51%**, Chicago **5.45%**, New York **4.69%**, Denver **2.99%**; Atlanta against the rest of the
-fleet **4.84%**, and the lowest of the three busy regions on overflow per session. ⚠️ A raw timeout
-count tracks how much a region is played and will always name the busiest one, which is the shape
-the original claim had. A separately root-caused crash in the same period — a map distributed
-without its models — does not cover the reporter's dates and is not its explanation.
-
-### Documentation — four facts the pusher work paid for that only the PR bodies held
-
-**Nothing in the engine changes.** All four were measured while building
-`ktp_pusher_clock_quantize` and `ktp_pusher_contain_report`; each one is a conclusion a later reader
-of this code would get wrong by default, and each lived only in a PR body or a merged diff. The
-durable halves are now in `CLAUDE.md`.
-
-**`FCVAR_ARCHIVE` cannot persist a cvar in this binary, and reaching for it is the obvious move.**
-It is read in exactly one place — `Cvar_WriteVariables`, which is `NOXREF` — and both callers are
-inside `#ifndef SWDS`, the second also returning early on `g_pcls.state == ca_dedicated`, while
-`SWDS` is a compile definition of the engine target. Setting it advertises persistence that does not
-exist. `FCVAR_SERVER` is the only flag with a live effect here; persistence is `dodserver.cfg`,
-because a `changelevel` re-execs it and discards an rcon set.
-
-**`KTP_PusherClockStep` has no floor on purpose, and adding the obvious one is a regression.** One
-return value is both the clock advance and the push distance, so no single number serves both: at
-the threshold one ulp of the clock is `0.00390625 s` against a `0.001 s` frame, so a floor at one ulp
-would run the clock and the push nearly four times fast, in the exact regime the quantize protects.
-Handing back the raw `movetime` degrades to upstream behaviour instead, which for a cvar-gated change
-is the safe direction. The branch needs one entity's own clock past `2^15 s` at 1000 fps, and that
-clock advances only while its entity moves or waits and resets at every map load.
-
-**A linear pusher repays clock drift with a traced move and a rotating one does not.** The SDK's
-`CBaseToggle::LinearMoveDone` measures the residual and, above `0.03125` — the same 1/32 unit as
-`DIST_EPSILON` — re-issues the move, which runs back through the pusher and therefore traces, pushes
-and can block; `AngularMoveDone` assigns `m_vecFinalAngle` and returns. So the clock bug applies to
-every `MOVETYPE_PUSH` entity while its visible consequence is structurally confined to rotating
-ones — an independent reason for the same locus the map content already pointed at. No patch is
-available on this leg: `KTPhlsdk` is what modules are built against, not the source of the shipped
-game library.
-
-**This repo mixes line endings within itself.** `rehlds/engine/sv_phys.cpp` and `sv_phys.h` are CRLF
-throughout; `sv_main.cpp`, `ktp_pushtelemetry.h`, this file and `CLAUDE.md` are LF. An
-LF-normalising write to either `sv_phys` file rewrites every line and buries the change it was
-making — which is a live hazard, since the pusher work lives in exactly those two files.
-
 ### Changed
 
 - **`REHLDS_API_VERSION_MINOR` 15 → 16 — the fork's vtable has never matched the
@@ -924,49 +1318,6 @@ making — which is a live hazard, since the pusher work lives in exactly those 
   guard only checks the engine side.
 
 ### Added
-
-- **`appversion.sh` refuses the build when it cannot determine its own commit.** Every git
-  call in it had a silent fallback, so a build with no readable history wrote
-  `APP_VERSION "3.22.0.0-dev"` with an empty `APP_COMMIT_SHA`, `make` returned 0, and
-  `build_linux.sh` printed `BUILD COMPLETE!` and `[KTP-BUILD] OK` over it. The engine was
-  functionally correct and provenance-blind, and because identity here is the md5 and never
-  the banner, every identity check passed it — the only tell was a **zero build number**,
-  caught by reading `3.22.0.0-dev` against a fielded `3.22.0.1076-dev`.
-
-  `check_git_provenance()` probes `rev-parse --verify HEAD` and `rev-list --count HEAD` and
-  exits 1 when either comes back empty or the count is `0`, which fails the `appversion`
-  CMake target before anything is compiled. It prints git's own stderr, because that is the
-  only place the cause is visible.
-
-  `REHLDS_ALLOW_NO_GIT=1` is the deliberate escape for a build outside any checkout (source
-  tarball, vendored copy). It prints the entire refusal anyway and stamps
-  `APP_VERSION "3.22.0.0-nogit"` with `APP_COMMIT_SHA "nogit"`, so the artifact says what it
-  is instead of carrying a number that reads like a real one.
-
-  ⚠️ The condition that found this — a Windows git worktree built through WSL, whose `.git` is a
-  **file** holding a Windows gitdir path that git inside WSL reads as relative — is documented
-  in `CLAUDE.md` § Build provenance. The doubled path in the resulting `fatal:` is the diagnosis.
-
-- **The provenance gate now rejects a shallow clone, and covers the MSVC path.** That gate shipped
-  with two holes named in its own PR rather than left to be found; these are both of them.
-
-  `git rev-list --count` answers **1** in a `--depth=1` clone instead of failing, so a gate that
-  rejected only `0` let it through and stamped `3.22.0.1-dev` -- measured against the `3.22.0.1097-dev`
-  the same tree reports with its history intact. A build number that is wrong but plausible is worse
-  than a zero, because the zero was the only tell anyone had. `check_git_provenance()` now also reads
-  `rev-parse --is-shallow-repository` and requires a count above 1, and the refusal names
-  `git fetch --unshallow` / `fetch-depth: 0` as the remedy. That probe is blank on git before 2.15,
-  where the count floor still catches `--depth=1`.
-
-  No job in this repo was affected: everything that reaches the version step -- `windows` and `linux`
-  in `build.yml`, `engine-unittests` and `build-linux` in `ktp-ci.yml` -- already sets `fetch-depth: 0`.
-  The four checkouts that do not are in `header-drift` and `console-thread-safety`, and neither job runs
-  cmake, `build.sh` or msbuild. The hole was latent here and live for anyone cloning, which is why it is
-  closed in the gate and not by editing workflows.
-
-  `appversion.bat` still carried the original silent fallbacks, and
-  `rehlds/version/msvc/version.vcxproj` calls it on every `ReHLDS.sln` build. It now refuses on the same
-  three conditions, with the same wording and the same `REHLDS_ALLOW_NO_GIT=1` escape.
 
 - **`build_proxy.sh` — `proxy.so` now has a build path, and one that refuses an artifact
   the data server cannot load.** The top-level cmake has built the Proxy target on every
@@ -1002,188 +1353,6 @@ making — which is a live hazard, since the pusher work lives in exactly those 
   exact commands so there is no gap between the two.
 
 ### Fixed
-
-- **A `net_client:` slice with no packets is printed instead of skipped, so a client that
-  stops sending leaves rows rather than a hole.** `KTP_NetClientEmitOne` required
-  `c->packets`, and a client that is timing out sends none. Its 10 s slices were therefore
-  dropped for the whole stall, and so was the `end=disconnect` slice when the timeout
-  finally dropped it, which is the slice the disconnect path was added to keep. In
-  `ktp_net_clients` this showed up as one player's rows stopping for 30 to 121 s inside a
-  half and resuming with nothing marking the gap. The engine's own client count dipped
-  by one across each of those holes.
-
-  The decision is now `KTP_NetClientSliceWanted`: connected, not a proxy, not a bot.
-  An empty slice prints `pkts=0` with zero percentiles (`KTP_HistPercentile` returns 0 on
-  an empty histogram), `pps=0.0` and `cmds_pkt=0.00`. Consumers that average a field across
-  a player's slices will now see those zeros, where before they saw no row at all.
-
-- **The command-rate average check reads the *burst* cvar to decide whether it is
-  switched off, so neither `max_avg` cvar can disable the check it names and either
-  `max_burst` cvar silently disables two checks instead of one.**
-  `CMoveCommandRateLimiter::CheckAverageRate` and
-  `CStringCommandsRateLimiter::CheckAverageRate` both guarded on
-  `..._max_burst.value <= 0.0f` while comparing against `..._max_avg.value`. The
-  burst halves guard on their own cvar, so `<= 0` disabling a check is the
-  established convention here; the average halves were reading the wrong one.
-
-  Both directions matter and both are reachable from a plain config edit. Setting
-  `sv_rehlds_movecmdrate_max_avg 0` to switch the average limiter off left it armed
-  and comparing every client's rate against zero, so each active client exceeded the
-  limit at the next half-second tick and was kicked or auto-banned — the whole server
-  emptied. Setting `sv_rehlds_movecmdrate_max_burst 0` to drop only the burst check
-  also disarmed the average one, leaving no command-rate protection while the average
-  cvar still read as a live limit. The string-command limiter had the same pair.
-
-  Each guard now reads the cvar whose threshold the function enforces. No behaviour
-  changes while both cvars are positive, which is every configuration that was not
-  already hitting one of the two faults.
-
-- **A pusher's own clock ticks at a different rate than its push moves, so a door
-  arrives at its think time off the angle that was planned.** `pev->ltime` is a float
-  that runs for as long as the entity keeps moving or waiting, and `SV_PushMove` /
-  `SV_PushRotate` advance it with `ltime += movetime` while deriving the push itself
-  from the unrounded `movetime`. Past a few hundred seconds the clock cannot hold
-  `ltime + movetime`, and because every step is the same size the loss is not noise —
-  the clock advances by `round(movetime / ulp) * ulp` every frame, a fixed ratio. The
-  game DLL's `AngularMoveDone` then assigns the final angle directly, without pushing
-  anyone, so whatever the swing overshot or undershot is given back as a jump that
-  moves no player.
-
-  `ktp_pusher_clock_quantize 1` quantizes `movetime` to what the clock can represent
-  at its current magnitude before either push call, so the push distance and the clock
-  advance agree. Default `0`; the `0` path is byte-for-byte the previous one.
-
-  The size is set by where `movetime` falls on the clock's resolution, which is why
-  this is a high-frame-rate problem. Simulating the engine's own loop for a 90 degree
-  swing of a 100 deg/s door — every `func_door_rotating` in the live rotation — a 1 ms
-  frame ends **+2.16 degrees** past the planned angle at a clock of 513 s and **-0.63
-  degrees** short of it at 400 s; the sign flips at 512 s because `0.001 / ulp` rounds
-  down above the boundary and up below it. A 10 ms frame at the same clocks stays
-  inside 0.09 degrees, and the quantized path inside 0.01 degrees at both rates.
-
-  ⚠️ **The two-line form of this fix compiles to nothing here.** `float newl = ltime +
-  movetime; movetime = newl - ltime;` returns `movetime` unchanged at `-O2` and above,
-  because the engine is 32-bit with GCC's default `-mfpmath=387`: the sum stays in an
-  80-bit x87 register and the rounding being measured never happens. Measured against
-  `-mfpmath=sse`, which quantizes at every level. The `volatile` store in
-  `KTP_PusherClockStep` is the mechanism, not a style choice — removing it changes the
-  shipped `engine_i486.so` md5 and reds the swing test eight times.
-
-  Blocked pushes were checked: both `SV_PushMove` and `SV_PushRotate` undo with
-  `ltime -= movetime` on the same parameter they were handed, so a blocked door backs
-  the quantized amount out and lands on exactly the clock it started from. The
-  shortened final step, `thinktime - ltime`, is already representable and comes back
-  from the quantizer unchanged, so the clock still lands exactly on `thinktime`.
-  `SV_Physics_Pusher` is the only caller of either push function, so one call site
-  covers sliding and rotating pushers both.
-
-  Applies to every `MOVETYPE_PUSH` entity, not only doors. Untested on a live
-  1000-fps server: `ktp_pusherclock_tests.cpp` pins the arithmetic and a simulation of
-  the physics loop, which is not the same as watching a door.
-
-  **No floor on `movetime`, and that is the decision rather than an omission.** When the
-  step quantizes to zero the function hands back the raw `movetime`, which is the
-  unfixed upstream path — the guarded build degrades to the engine's own behaviour
-  instead of preventing both branches. A floor cannot be expressed here: the one return
-  value is both the clock advance and the push distance, and the branch exists precisely
-  where no single number serves both. Flooring to one ulp of the clock at the threshold
-  would advance `ltime` by 0.00390625 s for a 0.001 s frame — a clock running 3.9x fast
-  and a push 3.9x too long, a new defect in exactly the regime the fix protects. Making
-  both branches unreachable means separating the two quantities through `SV_PushMove`,
-  `SV_PushRotate` and `SV_Physics_Pusher`, which changes the physics rather than the
-  clock bookkeeping.
-
-  The branch is also unreachable on this fleet. `step` vanishes when `movetime` falls
-  below half the clock's resolution, so at 1000 fps it needs `ltime` at 32768 s and at
-  100 fps at 262144 s — 9.1 hours and 3 days of one entity's own clock, which resets at
-  every map load. Degrading to upstream is the safe direction for a cvar-gated change:
-  the guarded path cannot be worse than the unguarded engine, so arming the cvar
-  introduces no failure mode of its own.
-
-- **`Con_DebugLog` was an unsynchronized write reachable from the Steam background
-  thread on every failed `sendto()`, 34 lines below the comment forbidding exactly
-  that.** `sv_steam3.cpp`'s send loop calls `NET_SendPacket`, whose failure path takes
-  the `g_pcls.state == ca_dedicated` branch on every dedicated server and calls
-  `Con_Printf`. With the rcon-redirect capture gated on `KTP_IsGameThread()` since
-  `.931`, an off-thread print lands in `Con_Printf_internal`'s `else` branch, and that
-  branch calls `Con_DebugLog("qconsole.log", ...)` whenever `con_debuglog` is set —
-  which `-condebug` makes the fleet default. Three pieces of shared state were exposed
-  there: a `static char data[8192]` format buffer two threads could interleave into, a
-  `static FILE*` plus `static char[MAX_PATH]` path cache whose reopen branch could
-  `FS_Close` a handle another thread was writing through, and the engine FS layer
-  itself, which is not thread-safe against main-thread map loads — the reason the
-  `.927` async log writer owns its own `FILE*` through plain stdio.
-
-  A thread-identity gate cannot close this, which is why the `.931` gate did not: the
-  off-thread line reaches that branch *because* the capture is gated, so gating harder
-  only discards the diagnostic — and a failed Steam `sendto()` is exactly the event
-  someone would later want logged. The write is kept and made safe instead:
-
-  - The format buffer moves to the stack. Removing that `static` is the line that
-    actually fixes the interleaving.
-  - The handle is opened once and published with a release store, read with an acquire
-    load, and never reopened. `s_condbgName` is written before that store and never
-    again, so an acquire-load of the handle makes the name stable for every reader.
-  - `FS_Open`/`FS_Close` are confined to the game thread, because opening walks the
-    search paths and mutates the filesystem's open-file list. **Writing is not the
-    same, and that is what keeps this small:** `FS_FPrintf` and `FS_Flush` reach only
-    that handle's own `FILE*` (`FileHandle_t` *is* `FILE*`), so they are exactly as
-    thread-safe as the stdio calls underneath them and need no gate.
-  - The destination is therefore byte-identical to before. An earlier cut of this fix
-    resolved the path with `FS_GetLocalPath` and took a raw `fopen`; that is wrong and
-    is now warned against at the call site. `FS_Open("at")` writes to the first search
-    path that *allows writing*, while `FS_GetLocalPath` returns the first one a `stat`
-    *hits*, pack files included — so the two disagree as soon as a `qconsole.log`
-    exists earlier in the search order, silently moving the file HLStatsX tails, and a
-    pack hit yields a `<path>pak0.pak/qconsole.log` that `fopen` can never open, losing
-    every line for the session.
-  - Lines lost for any reason are counted on a new `condbg_drops=` field: an off-thread
-    print before the handle existed, a failed open, or a failed write. Counting the
-    failed *open* matters most — without it a `qconsole.log` that is never written
-    reports zero and reads as perfect health. Appended *after* `writer_alive=` on the
-    `[KTP_PROFILE] io:` line so no existing field shifts position. Nonzero is also the
-    only in-engine evidence that a background thread has printed at all.
-  - A call with a `file` other than the published one — which no shipped caller makes,
-    every one passes `"qconsole.log"` — takes a per-line open/write/close on the game
-    thread instead of reopening the cached handle, opening the same way the cached path
-    does so both land in one place.
-
-  Observable behaviour is unchanged: same call, same handle semantics, same per-line
-  flush, so a tail-based reader still sees lines immediately.
-
-  ⚠ For a line the GAME thread prints. An off-thread one is now refused and counted
-  rather than taking `FS_Open` itself, so a `qconsole.log` line count is not comparable
-  across this cut — fewer lines after it, and interleaved ones before.
-
-  The off-thread guarantee holds for a background thread joined before the filesystem
-  is released. `Steam_Shutdown()` runs only via `Host_ShutdownServer`, which
-  early-returns while `g_psv.active` is false, so a teardown in the window between
-  `Steam_Activate()` and `g_psv.active = TRUE` leaves the thread unjoined and writing
-  through a dead handle — unchanged by this fix, and stated at the call site rather
-  than implied away.
-
-  **Not fixed here, and deliberately:** the write is still synchronous on the game
-  thread. That is the separate latency exposure recorded as a known limitation in
-  `CLAUDE.md` (`conprintf_worst=` ~4.2 ms/week worst), and offloading it onto the
-  `.927` ring is a larger cut than the race needed — the ring's writer owns one
-  `FILE*` bound to a `Log_Open` session, so a second sink means either a second thread
-  or a lifecycle change to the hottest log path on the fleet. The correctness half does
-  not depend on it.
-
-  **Whether this has ever fired in production is not established by this change.**
-  `grep -c 'NET_SendPacket: ERROR:'` across the 24 hosts' logs is the read that would
-  say, and it is an operator read. If it is zero over a long window this is a
-  latent-correctness fix, and it should be priced that way.
-
-  Incidental, found while editing the adjacent lines and corrected in the same change:
-  two comments named the wrong sink for `g_ktp_file_io_frame` / `file_worst=`
-  (`sv_main.cpp` at the `io:` print and `sv_log.cpp` at the extern). That timer wraps
-  the **server L-log** write — `FS_FPrintf((FileHandle_t)g_psvs.log.file, ...)` or its
-  ring enqueue — and both comments said `qconsole.log`, which is a different sink and
-  is `conprintf_worst=`. `CLAUDE.md`'s field list already described it correctly, so
-  the defect was in the code comments only. It mattered more after this change, which
-  removes the last `FS_FPrintf` to `qconsole.log` and would have left the comments
-  naming a call that no longer exists.
 
 - **An HLTV demo stopped 26-59 s before the end of the half it recorded.** The demo
   client follows the spectator clock (`DemoClient::SendDatagram` takes
@@ -1294,17 +1463,6 @@ making — which is a live hazard, since the pusher work lives in exactly those 
 
 ### Documentation
 
-- **README said `ktp_profile_spike_phase_share` is "set in no shipped `.cfg`" and that
-  went stale the moment the config repos merged it.** `KTPInfrastructure`#687
-  (`config/online/dodserver.cfg.example`) and `KTPDoDServerConfig`#20 (its canonical twin)
-  both now persist the cvar at the engine default `0.25`, which this README itself asked
-  for: *"to make `0` durable, write it into `dodserver.cfg`"*. Making it durable is now
-  editing that line rather than adding it. Also replaces *"reverts at the next restart"* in
-  the cvar table — the revert happens at the next `changelevel`, which re-execs the config
-  and reports nothing, and that is sooner and quieter than a restart. ⛔ States the half a
-  merged template does not reach: a running instance execs its own `dodserver.cfg`, pushed
-  from a distributor on the KTP fleet, so the value arriving on a server is a deploy.
-
 - **`extensions.ini` was documented at a path that doesn't exist, with contents
   that wouldn't load.** README and `CLAUDE.md` said to create
   `rehlds/extensions.ini` containing `ktpamx/dlls/ktpamx_i386.so`. The loader
@@ -1363,77 +1521,6 @@ making — which is a live hazard, since the pusher work lives in exactly those 
   disabled).
 
 - README now points at the in-tree `README-UPSTREAM.md` from § Related Projects.
-
-### CI
-
-- **The cross-thread console rule now reds CI instead of being written down.**
-  `sv_steam3.cpp` has carried *"the Steam thread must never reach `Con_Printf`"*
-  since `.913`, and 34 lines below it the thread's send loop called
-  `NET_SendPacket`, whose `ca_dedicated` failure branch logs through exactly that
-  path. The comment was true, documented, and violated by the same file pair for
-  eighteen builds; the race itself is closed above, but nothing made the rule
-  fail when it is broken — which is why a comment was not enough the first time.
-
-  `.github/scripts/con_thread_safety.py` (job *Cross-thread console invariants*)
-  reds on:
-
-  - the buffer `Q_vsnprintf` writes into not being declared inside
-    `Con_DebugLog`'s body — anchored to that buffer rather than to the absence of
-    `static` in the body, because **moving the declaration to file scope restores
-    the shared buffer in full and leaves the body with no statics at all**;
-  - a handle that is not `std::atomic`, published without a release store, read
-    without an acquire load, or stored as anything but the handle just opened —
-    all checked **per access and per statement**, so one platform arm cannot pass
-    on the other's token and an 80-column wrap is not a missing memory order;
-  - the cached handle being **closed or un-published**. This is the
-    use-after-free the design forbids, and *"the write failed, so close it and
-    let the next line reopen"* is what the mistake looks like when someone means
-    well;
-  - any `FS_Open`-family or raw `open` call reached with no `KTP_IsGameThread()`
-    refusal ahead of it — the refusal must actually **return**, because keeping
-    the test and the counter while deleting one `return;` re-opens the off-thread
-    path and is the cheapest possible regression;
-  - an off-thread refusal that does not increment `g_ktp_condbg_drops`, and the
-    write through the cached handle not being tested with a failure counted;
-  - an `FS_GetLocalPath` + raw `fopen` swap;
-  - an rcon-redirect capture in `Con_Printf_internal` not gated on the game
-    thread, in **whatever order** the condition is written;
-  - `g_ktp_conio_*` not atomic **at their definition** — an `extern` declaration
-    satisfies a substring search while the real definition is unchecked — or
-    `condbg_drops=` no longer printed from that counter on the `io:` line;
-  - a `Con_Printf`/`Con_DPrintf`/`Con_DebugLog`/`Con_SafePrintf`/`Sys_Printf` in
-    **any** body the Steam thread reaches: the thread function, the refresh
-    publisher it calls, the callback enqueue, and the `On*` handlers this file
-    documents as *"called from background thread via Steam API"*. The `.913` bug
-    was a violation one frame **down** from the comment, so a rule reading only
-    the thread body would mechanize the one shape of the bug that did not happen
-    — and banning `Con_Printf` while leaving `Sys_Printf`, which it funnels into,
-    is a one-token bypass;
-  - deletion of the note above the send site that names the one deliberate
-    exception.
-
-  Controls, so a blind run cannot pass: each file must be found and clear a size
-  floor, each body must be located and **closed** and non-trivial, handle
-  accesses and refusals must be present in plausible numbers, and the body finder
-  must **refuse** a name that is not in the file. A rule with nothing to judge
-  raises, and every raise — plus any unexpected exception — exits **2**, not 1,
-  so a dead probe is never confusable with a verdict. Comments are stripped
-  **statefully** (shared with `rehlds_api_prefix.py`): a per-line regex lets a
-  brace inside a multi-line comment close a body early, after which every rule
-  judges a prefix of the function and the gate reports that all invariants hold
-  over code it never read. `#if 0` blocks are treated as dead.
-
-  `--selftest` mutates the real sources in a temp tree **per assertion** and
-  asserts each mutation is rejected, each legitimate refactor is not, and the
-  unmutated copy passes; CI runs it before the verdict, because a gate nobody has
-  watched fail is not a gate. Real sources rather than a fixture on purpose: a
-  fixture is simpler than production and stops catching the shapes production
-  has.
-
-  ⚠️ A red here informs until the job is added to `main`'s required status checks
-  beside the header-drift one.
-
-  Source-only — no engine binary change, so no version bump.
 
 ## [KTP-ReHLDS `3.22.0.931`] - 2026-08-14
 
