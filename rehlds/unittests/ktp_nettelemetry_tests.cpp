@@ -39,6 +39,8 @@ static void ktp_reset_all()
 	g_ktp_net_drops = 0;
 	g_ktp_net_latzero = 0;
 	g_ktp_net_updates = 0;
+	Q_memset(g_ktp_net_send_gap_hist, 0, sizeof(g_ktp_net_send_gap_hist));
+	g_ktp_net_send_gaps = 0;
 	g_ktp_net_seen_mask = 0;
 	g_ktp_net_lagcomp_mask = 0;
 	g_ktp_net_latency_peak = 0.0f;
@@ -56,6 +58,7 @@ static void ktp_reset_all()
 		g_ktp_net_drops_slot[i] = 0;
 		g_ktp_net_latzero_slot[i] = 0;
 		g_ktp_net_updates_slot[i] = 0;
+		g_ktp_net_send_last[i] = 0.0;
 		g_ktp_rewind_miss_slot[i] = 0;
 		g_ktp_net_ping_min[i] = 9999.0f;
 		g_ktp_net_ping_max[i] = -9999.0f;
@@ -224,6 +227,54 @@ TEST(UpdateDeliveryCounter, KtpNetTelemetry, 1000)
 	UINT32_EQUALS("out-of-range slot was counted", 14u, g_ktp_net_updates);
 }
 
+// Send spacing is per client and pooled for net:. Two clients interleaved must not
+// read as one client sent twice as often.
+TEST(SendGapPercentiles, KtpNetTelemetry, 1000)
+{
+	ktp_reset_all();
+
+	KTP_NetSampleSend(2, PLAYER, 100.000);
+	KTP_NetSampleSend(5, PLAYER, 100.001);
+	UINT32_EQUALS("first sends have no predecessor", 0u, g_ktp_net_send_gaps);
+	UINT32_EQUALS("an empty interval reads 0", 0u, KTP_NetSendGapPercentileUs(95));
+
+	// Slot 2: 98 gaps of 10 ms, then one of 10.67 ms and one late frame's 13 ms.
+	double t2 = 100.000;
+	for (int i = 0; i < 98; i++)
+	{
+		t2 += 0.010;
+		KTP_NetSampleSend(2, PLAYER, t2);
+	}
+	t2 += 0.01067;
+	KTP_NetSampleSend(2, PLAYER, t2);
+	t2 += 0.013;
+	KTP_NetSampleSend(2, PLAYER, t2);
+	// Slot 5 between them: one gap, measured from its own last send.
+	KTP_NetSampleSend(5, PLAYER, 100.011);
+	UINT32_EQUALS("gaps counted per client", 101u, g_ktp_net_send_gaps);
+	UINT32_EQUALS("10 ms gaps", 99u, g_ktp_net_send_gap_hist[1000]);
+
+	UINT32_EQUALS("p95 is the clean spacing", 10000u, KTP_NetSendGapPercentileUs(95));
+	UINT32_EQUALS("p99 reaches the 10.67 ms gap", 10670u, KTP_NetSendGapPercentileUs(99));
+	UINT32_EQUALS("p100 is the late frame", 13000u, KTP_NetSendGapPercentileUs(100));
+
+	// Proxies are excluded, and a gap past the histogram lands in the last bin.
+	KTP_NetSampleSend(7, PROXY, 100.0);
+	KTP_NetSampleSend(7, PROXY, 100.5);
+	UINT32_EQUALS("proxy was counted", 101u, g_ktp_net_send_gaps);
+	KTP_NetSampleSend(2, PLAYER, t2 + 5.0);
+	UINT32_EQUALS("long gap clamp", 1u, g_ktp_net_send_gap_hist[KTP_NET_SEND_GAP_HIST_N - 1]);
+
+	// Forgetting a client (map load, reconnect) re-baselines instead of spanning the gap.
+	KTP_NetSendForget(2);
+	KTP_NetSampleSend(2, PLAYER, t2 + 60.0);
+	UINT32_EQUALS("a forgotten client produced a gap", 102u, g_ktp_net_send_gaps);
+	KTP_NetSendForget(-1);
+	KTP_NetSendForget(MAX_CLIENTS);
+	KTP_NetSampleSend(MAX_CLIENTS, PLAYER, 100.0);
+	UINT32_EQUALS("out-of-range slot was counted", 102u, g_ktp_net_send_gaps);
+}
+
 TEST(WorstSlotSelection, KtpNetTelemetry, 1000)
 {
 	uint32 counts[MAX_CLIENTS];
@@ -256,6 +307,8 @@ TEST(IntervalResetCoversEveryCounter, KtpNetTelemetry, 1000)
 	KTP_NetSamplePacket(2, PLAYER, 1, 1, 0.300f, 42.0, LATZERO_OK, NOT_SUB, LOADED);
 	KTP_NetSampleDrops(1, PLAYER, 9);
 	KTP_NetSampleUpdate(1, PLAYER);
+	KTP_NetSampleSend(1, PLAYER, 41.99);
+	KTP_NetSampleSend(1, PLAYER, 42.0);
 	KTP_RewindAttempt(1, PLAYER);
 	KTP_RewindMiss(1, PLAYER);
 	KTP_RewindSkip(PLAYER);
@@ -279,7 +332,7 @@ TEST(IntervalResetCoversEveryCounter, KtpNetTelemetry, 1000)
 		&& g_ktp_net_synth_ms && g_ktp_net_synth_ms_slot[1]
 		&& g_ktp_net_interp_cap_hits && g_ktp_net_interp_floor_hits
 		&& g_ktp_net_interp_diff_slot == 1 && g_ktp_net_loss_peak_slot == 1
-		&& g_ktp_net_ignorecmd_hits);
+		&& g_ktp_net_ignorecmd_hits && g_ktp_net_send_gaps);
 
 	KTP_ProfileResetInterval();
 
@@ -302,6 +355,10 @@ TEST(IntervalResetCoversEveryCounter, KtpNetTelemetry, 1000)
 	UINT32_EQUALS("drops survived the reset", 0u, g_ktp_net_drops);
 	UINT32_EQUALS("latzero survived the reset", 0u, g_ktp_net_latzero);
 	UINT32_EQUALS("updates survived the reset", 0u, g_ktp_net_updates);
+	UINT32_EQUALS("send gaps survived the reset", 0u, g_ktp_net_send_gaps);
+	UINT32_EQUALS("send gap p99 survived the reset", 0u, KTP_NetSendGapPercentileUs(99));
+	// The last send is the client's, not the interval's: a gap spanning the boundary still counts.
+	CHECK("reset forgot the last send", g_ktp_net_send_last[1] == 42.0);
 	UINT32_EQUALS("seen_mask survived the reset", 0u, g_ktp_net_seen_mask);
 	UINT32_EQUALS("lagcomp_mask survived the reset", 0u, g_ktp_net_lagcomp_mask);
 	UINT32_EQUALS("rewind attempts survived the reset", 0u, g_ktp_rewind_attempts);

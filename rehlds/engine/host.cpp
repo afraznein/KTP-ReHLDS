@@ -41,6 +41,9 @@ client_t *host_client;
 qboolean gfNoMasterServer;
 //qboolean g_bUsingInGameAdvertisements;
 double oldrealtime;
+// KTP: realtime - oldrealtime of the running frame, before host_frametime's clamp and
+// before SV_RunCmd overwrites host_frametime with a command's msec.
+double g_ktp_frame_gap = 0.0;
 int host_hunklevel;
 jmp_buf host_abortserver;
 jmp_buf host_enddemo;
@@ -740,6 +743,7 @@ qboolean Host_FilterTime(float time)
 	}
 
 	host_frametime = realtime - oldrealtime;
+	g_ktp_frame_gap = host_frametime;
 	oldrealtime = realtime;
 
 	if (host_frametime > 0.25f)

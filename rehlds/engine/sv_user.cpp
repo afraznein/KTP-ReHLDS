@@ -65,7 +65,7 @@ qboolean nofind;
 
 // KTP: written on every SV_SetupMove exit, closed by SV_RestoreMove. Unconditional,
 // not behind profiling: a per-shot consumer cannot depend on a profiling toggle.
-ktp_rewind_record_t g_ktp_rewind = { -1, 0, FALSE, { 0u, 0.0f, 0.0f } };
+ktp_rewind_record_t g_ktp_rewind = { -1, 0, FALSE, { 0u, 0.0f, 0.0f }, 0.0f };
 
 bool EXT_FUNC KTP_RewindGetCurrent(int slot, ktp_rewind_sample_t *out)
 {
@@ -102,10 +102,22 @@ bool EXT_FUNC KTP_RewindGetTargetShift(int shooter, int target, float *units)
 
 ktp_rewind_shift_api_v1_t g_ktp_rewind_shift_api_v1 = { sizeof(ktp_rewind_shift_api_v1_t), &KTP_RewindGetTargetShift };
 
+bool EXT_FUNC KTP_RewindGetFrameGap(int slot, float *gap_us)
+{
+	if (!gap_us || !g_ktp_rewind.open || g_ktp_rewind.slot != slot)
+		return false;
+
+	*gap_us = g_ktp_rewind.frame_gap_us;
+	return true;
+}
+
+ktp_rewind_frame_api_v1_t g_ktp_rewind_frame_api_v1 = { sizeof(ktp_rewind_frame_api_v1_t), &KTP_RewindGetFrameGap };
+
 void KTP_RewindRegisterApi(void)
 {
 	Rehlds_RegisterPluginApi(KTP_REWIND_API_V1, &g_ktp_rewind_api_v1);
 	Rehlds_RegisterPluginApi(KTP_REWIND_SHIFT_API_V1, &g_ktp_rewind_shift_api_v1);
+	Rehlds_RegisterPluginApi(KTP_REWIND_FRAME_API_V1, &g_ktp_rewind_frame_api_v1);
 }
 
 #if defined(SWDS) && defined(REHLDS_FIXES)
@@ -1420,6 +1432,7 @@ void SV_SetupMove(client_t *_host_client)
 	g_ktp_rewind.sample.flags = (sv_unlag_estimator.value != 0.0f) ? KTP_REWIND_ESTIMATOR : 0u;
 	g_ktp_rewind.sample.depth_ms = 0.0f;
 	g_ktp_rewind.sample.want_ms = 0.0f;
+	g_ktp_rewind.frame_gap_us = (float)(g_ktp_frame_gap * 1.0e6);
 
 	if (!gEntityInterface.pfnAllowLagCompensation())
 		return;
