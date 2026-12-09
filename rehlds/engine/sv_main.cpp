@@ -29,6 +29,7 @@
 #include "precompiled.h"
 #include "ktp_nettelemetry.h"
 #include "ktp_pushtelemetry.h"
+#include "ktp_headnodevis.h"
 #include <atomic>  // KTP: async log-writer telemetry counters
 
 #ifndef _WIN32
@@ -5380,6 +5381,104 @@ void SV_GetNetInfo(client_t *client, int *ping, int *packet_loss)
 	*packet_loss = lastloss[i];
 }
 
+// KTP: masks keyed by headnode rather than entity, because the answer depends
+// only on the node; a relink that keeps the node reuses its mask.
+cvar_t ktp_headnode_mask = { "ktp_headnode_mask", "1", 0, 0.0f, NULL };
+
+#define KTP_HNV_BUDGET_BYTES (16 * 1024 * 1024)
+
+static struct
+{
+	model_t *world;
+	mnode_t *nodes;
+	mleaf_t *leafs;
+	int numnodes;
+	int numleafs;
+	ktp_hnv_mask_t **byNode;
+	int *scratch;
+	int bytes;
+} s_ktp_hnv;
+
+static void *KTP_HnvAlloc(int size)
+{
+	return Mem_ZeroMalloc(size);
+}
+
+void KTP_HeadnodeMaskReset()
+{
+	if (s_ktp_hnv.byNode)
+	{
+		for (int i = 0; i < s_ktp_hnv.numnodes; i++)
+		{
+			ktp_hnv_mask_t *m = s_ktp_hnv.byNode[i];
+			if (!m)
+				continue;
+			if (m->bits)
+				Mem_Free(m->bits);
+			if (m->order)
+				Mem_Free(m->order);
+			Mem_Free(m);
+		}
+		Mem_Free(s_ktp_hnv.byNode);
+	}
+
+	if (s_ktp_hnv.scratch)
+		Mem_Free(s_ktp_hnv.scratch);
+
+	Q_memset(&s_ktp_hnv, 0, sizeof(s_ktp_hnv));
+}
+
+qboolean KTP_HeadnodeVisible(int headnode, unsigned char *visbits, int *first_visible_leafnum)
+{
+	model_t *w = g_psv.worldmodel;
+
+	if (s_ktp_hnv.world != w || s_ktp_hnv.nodes != w->nodes || s_ktp_hnv.leafs != w->leafs
+		|| s_ktp_hnv.numnodes != w->numnodes || s_ktp_hnv.numleafs != w->numleafs)
+	{
+		KTP_HeadnodeMaskReset();
+		s_ktp_hnv.world = w;
+		s_ktp_hnv.nodes = w->nodes;
+		s_ktp_hnv.leafs = w->leafs;
+		s_ktp_hnv.numnodes = w->numnodes;
+		s_ktp_hnv.numleafs = w->numleafs;
+	}
+
+	if (headnode < 0 || headnode >= s_ktp_hnv.numnodes || s_ktp_hnv.numleafs <= 0)
+		return CM_HeadnodeVisible(&w->nodes[headnode], visbits, first_visible_leafnum);
+
+	if (!s_ktp_hnv.byNode)
+	{
+		s_ktp_hnv.byNode = (ktp_hnv_mask_t **)Mem_ZeroMalloc(s_ktp_hnv.numnodes * sizeof(ktp_hnv_mask_t *));
+		s_ktp_hnv.scratch = (int *)Mem_ZeroMalloc(s_ktp_hnv.numleafs * sizeof(int));
+		if (!s_ktp_hnv.byNode || !s_ktp_hnv.scratch)
+		{
+			KTP_HeadnodeMaskReset();
+			return CM_HeadnodeVisible(&w->nodes[headnode], visbits, first_visible_leafnum);
+		}
+	}
+
+	ktp_hnv_mask_t *m = s_ktp_hnv.byNode[headnode];
+	if (!m)
+	{
+		m = (ktp_hnv_mask_t *)Mem_ZeroMalloc(sizeof(ktp_hnv_mask_t));
+		if (!m)
+			return CM_HeadnodeVisible(&w->nodes[headnode], visbits, first_visible_leafnum);
+
+		// Past the budget a node keeps the walk rather than growing memory without bound.
+		if (s_ktp_hnv.bytes > KTP_HNV_BUDGET_BYTES)
+			m->fallback = 1;
+		else
+			s_ktp_hnv.bytes += KTP_HnvBuild(m, &w->nodes[headnode], w->leafs, s_ktp_hnv.numleafs, s_ktp_hnv.scratch, KTP_HnvAlloc);
+
+		s_ktp_hnv.byNode[headnode] = m;
+	}
+
+	if (m->fallback)
+		return CM_HeadnodeVisible(&w->nodes[headnode], visbits, first_visible_leafnum);
+
+	return KTP_HnvTest(m, visbits, first_visible_leafnum);
+}
+
 int EXT_FUNC SV_CheckVisibility(edict_t *entity, unsigned char *pset)
 {
 	int leaf;
@@ -5409,7 +5508,11 @@ int EXT_FUNC SV_CheckVisibility(edict_t *entity, unsigned char *pset)
 				return 1;
 		}
 
-		if (CM_HeadnodeVisible(&g_psv.worldmodel->nodes[entity->headnode], pset, &leaf))
+		qboolean visible = (ktp_headnode_mask.value != 0.0f)
+			? KTP_HeadnodeVisible(entity->headnode, pset, &leaf)
+			: CM_HeadnodeVisible(&g_psv.worldmodel->nodes[entity->headnode], pset, &leaf);
+
+		if (visible)
 		{
 			entity->leafnums[entity->num_leafs] = leaf;
 			entity->num_leafs = (entity->num_leafs + 1) % 48;
@@ -7080,6 +7183,7 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
 
 	Q_snprintf(g_psv.modelname, sizeof(g_psv.modelname), "maps/%s.bsp", server);
 	g_psv.worldmodel = Mod_ForName(g_psv.modelname, FALSE, FALSE);
+	KTP_HeadnodeMaskReset();
 
 	if (!g_psv.worldmodel)
 	{
@@ -10879,6 +10983,9 @@ void SV_Init(void)
 
 	// KTP: Async log-file writer (mode latches at Log_Open, i.e. next map)
 	Cvar_RegisterVariable(&ktp_log_async);
+
+	// KTP: headnode visibility from per-node masks (same answer as the walk)
+	Cvar_RegisterVariable(&ktp_headnode_mask);
 
 	// KTP: route ClientUserInfoChanged through the hookchain (extension-mode
 	// client_infochanged + CPlayer::name refresh). Read live per userinfo update,
