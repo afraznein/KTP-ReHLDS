@@ -8,6 +8,21 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
 
 ## [Unreleased]
 
+### Added
+
+- **Per-shot frame gap, as the named plugin API `ktp_rewind_frame_v1`.** The rewind record now
+  carries `realtime - oldrealtime` of the server frame running the packet, in microseconds, taken
+  in `Host_FilterTime` before `host_frametime`'s 0.25 s clamp. `GetFrameGap(slot, &gap_us)` follows
+  the `ktp_rewind_v1` rules: false unless the record is open and owned by `slot`. It is written on
+  every `SV_SetupMove` exit, so an uncompensated shot has one too. New header
+  `ktp_rewind_frame_api.h`, byte-mirrored into KTPAMXX; `ktp_rewind_v1` is unchanged.
+- **`net:` gains `send_gap_p95=` and `send_gap_p99=`, in microseconds, appended last.** The gap
+  between consecutive datagrams to one client, pooled over clients (proxies excluded), in 10 us
+  bins rounded to the nearest; a gap of 81.91 ms or more lands in the last bin. A client's last send
+  is forgotten at connect and while it is outside the entity-update path, so a map load is not a
+  gap. A late frame delays the send, and the `ack_*`/`arr_*` gaps cannot separate that from the
+  client's packet rate. Profiling-gated like the rest of `net:`.
+
 ### Fixed
 
 - **A drop in the first 10 s of a live half is no longer filed as `prelive`, and a drop in the 15 s

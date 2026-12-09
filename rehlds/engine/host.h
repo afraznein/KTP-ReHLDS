@@ -73,6 +73,7 @@ extern int host_framecount;
 extern client_t *host_client;
 extern qboolean gfNoMasterServer;
 extern double oldrealtime;
+extern double g_ktp_frame_gap;
 extern int host_hunklevel;
 extern jmp_buf host_abortserver;
 extern jmp_buf host_enddemo;

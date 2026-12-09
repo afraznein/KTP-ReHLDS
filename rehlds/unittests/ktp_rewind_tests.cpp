@@ -30,6 +30,7 @@ public:
 		m_push = sv_unlagpush.value;
 		m_estimator = sv_unlag_estimator.value;
 		m_realtime = realtime;
+		m_frame_gap = g_ktp_frame_gap;
 		m_allow = gEntityInterface.pfnAllowLagCompensation;
 		m_record = g_ktp_rewind;
 		m_nofind = nofind;
@@ -45,6 +46,7 @@ public:
 		sv_unlagpush.value = 0.0f;
 		sv_unlag_estimator.value = 0.0f;
 		realtime = 100.0;
+		g_ktp_frame_gap = 0.0025;
 		s_rw_allow = 1;
 		gEntityInterface.pfnAllowLagCompensation = &RW_AllowLagCompensation;
 
@@ -67,6 +69,7 @@ public:
 		g_ktp_rewind.sample.flags = 0x7fu;
 		g_ktp_rewind.sample.depth_ms = 1234.0f;
 		g_ktp_rewind.sample.want_ms = 1234.0f;
+		g_ktp_rewind.frame_gap_us = 1234.0f;
 	}
 
 	~KtpRewindFixture()
@@ -80,6 +83,7 @@ public:
 		sv_unlagpush.value = m_push;
 		sv_unlag_estimator.value = m_estimator;
 		realtime = m_realtime;
+		g_ktp_frame_gap = m_frame_gap;
 		gEntityInterface.pfnAllowLagCompensation = m_allow;
 		g_ktp_rewind = m_record;
 		nofind = m_nofind;
@@ -116,6 +120,7 @@ private:
 	float m_push;
 	float m_estimator;
 	double m_realtime;
+	double m_frame_gap;
 	int (*m_allow)(void);
 	ktp_rewind_record_t m_record;
 	qboolean m_nofind;
@@ -126,6 +131,7 @@ static void CheckOwnedOpen(const char *exit_name)
 	CHECK(exit_name, g_ktp_rewind.open);
 	LONGS_EQUAL(exit_name, 1, g_ktp_rewind.slot);
 	LONGS_EQUAL(exit_name, 77, g_ktp_rewind.sequence);
+	DOUBLES_EQUAL(exit_name, 2500.0, g_ktp_rewind.frame_gap_us, 0.01);
 }
 
 TEST(EveryExitWritesTheRecord, KtpRewind, 1000)
@@ -277,6 +283,43 @@ TEST(TargetShiftReadsTheOpenRewind, KtpRewind, 1000)
 	CHECK("ktp_rewind_shift_v1 is not registered", api == &g_ktp_rewind_shift_api_v1);
 	UINT32_EQUALS("api size", (uint32)sizeof(ktp_rewind_shift_api_v1_t), api->size);
 	CHECK("api GetTargetShift is not the engine's", api->GetTargetShift == &KTP_RewindGetTargetShift);
+}
+
+// The gap belongs to the frame running the packet, whatever the rewind did: a shot
+// that was not compensated still waited out the same frame.
+TEST(FrameGapReadsTheOpenRewind, KtpRewind, 1000)
+{
+	KtpRewindFixture f;
+	float gap = -1.0f;
+
+	CHECK("a closed record gave a frame gap", !KTP_RewindGetFrameGap(1, &gap));
+
+	f.Setup();
+	CHECK("owner could not read the frame gap", KTP_RewindGetFrameGap(1, &gap));
+	DOUBLES_EQUAL("frame gap in us", 2500.0, gap, 0.01);
+	CHECK("another slot read the frame gap", !KTP_RewindGetFrameGap(0, &gap));
+	CHECK("a NULL out was accepted", !KTP_RewindGetFrameGap(1, NULL));
+	SV_RestoreMove(f.cl);
+
+	// Past host_frametime's 0.25 s clamp: the record keeps the real gap.
+	g_ktp_frame_gap = 0.4;
+	f.Setup();
+	KTP_RewindGetFrameGap(1, &gap);
+	DOUBLES_EQUAL("unclamped gap", 400000.0, gap, 1.0);
+
+	s_rw_allow = 0;
+	g_ktp_frame_gap = 0.0007;
+	f.Setup();
+	CHECK("a not-attempted rewind had no frame gap", KTP_RewindGetFrameGap(1, &gap));
+	DOUBLES_EQUAL("not-attempted gap", 700.0, gap, 0.01);
+	SV_RestoreMove(f.cl);
+	CHECK("a closed record gave a frame gap after restore", !KTP_RewindGetFrameGap(1, &gap));
+
+	KTP_RewindRegisterApi();
+	ktp_rewind_frame_api_v1_t *api = (ktp_rewind_frame_api_v1_t *)Rehlds_GetPluginApi(KTP_REWIND_FRAME_API_V1);
+	CHECK("ktp_rewind_frame_v1 is not registered", api == &g_ktp_rewind_frame_api_v1);
+	UINT32_EQUALS("api size", (uint32)sizeof(ktp_rewind_frame_api_v1_t), api->size);
+	CHECK("api GetFrameGap is not the engine's", api->GetFrameGap == &KTP_RewindGetFrameGap);
 }
 
 TEST(BitsMatchTheirInputs, KtpRewind, 1000)

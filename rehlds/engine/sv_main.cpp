@@ -2661,6 +2661,7 @@ void EXT_FUNC SV_ConnectClient_internal(void)
 	// KTP: here and not SV_New_f, which re-runs on every map of the same connection.
 	KTP_NetSessionBegin(host_client - g_psvs.clients, realtime);
 	KTP_NetClientBegin(host_client - g_psvs.clients, realtime);
+	KTP_NetSendForget(host_client - g_psvs.clients);
 
 #ifdef REHLDS_FIXES
 	host_client->m_bSentNewResponse = FALSE;
@@ -5891,6 +5892,7 @@ void SV_SendClientMessages(void)
 					// Netchan_Transmit. The else branch below is a keepalive for a
 					// client not yet receiving entity updates, so it is not one.
 					KTP_NetSampleUpdate(i, cl->proxy);
+					KTP_NetSampleSend(i, cl->proxy, realtime);
 					if (elapsed > g_ktp_send_worst_client_time) {
 						g_ktp_send_worst_client_time = elapsed;
 						g_ktp_send_worst_client_slot = i;
@@ -5898,7 +5900,11 @@ void SV_SendClientMessages(void)
 				}
 			}
 			else
+			{
+				// A gap across a map load or reconnect is not send spacing.
+				KTP_NetSendForget(i);
 				Netchan_Transmit(&cl->netchan, 0, NULL);
+			}
 		}
 	}
 	// KTP: Roll this frame's worst client into the interval peak. One compare per
@@ -7668,6 +7674,9 @@ uint32 g_ktp_net_latzero_slot[MAX_CLIENTS];
 // answers has been arithmetic off the frame grid rather than a count.
 uint32 g_ktp_net_updates = 0;
 uint32 g_ktp_net_updates_slot[MAX_CLIENTS];
+uint32 g_ktp_net_send_gap_hist[KTP_NET_SEND_GAP_HIST_N];
+uint32 g_ktp_net_send_gaps = 0;
+double g_ktp_net_send_last[MAX_CLIENTS];
 // Rewind outcome (SV_SetupMove). Attempts partition into miss and success, so
 // the success count is derived at the emit site rather than counted twice.
 uint32 g_ktp_rewind_attempts = 0;
@@ -7845,6 +7854,35 @@ void KTP_NetSampleUpdate(int slot, qboolean proxy)
 
 	++g_ktp_net_updates;
 	++g_ktp_net_updates_slot[slot];
+}
+
+void KTP_NetSampleSend(int slot, qboolean proxy, double now)
+{
+	if (!KTP_NetSlotUsable(slot, proxy))
+		return;
+
+	double last = g_ktp_net_send_last[slot];
+	g_ktp_net_send_last[slot] = now;
+	if (last <= 0.0 || now < last)
+		return;
+
+	// Nearest bin, so a 10 ms gap that float subtraction leaves at 9999.9999 us is 10000.
+	double bin = (now - last) * 1.0e6 / KTP_NET_SEND_GAP_BIN_US + 0.5;
+	int b = (bin >= (double)(KTP_NET_SEND_GAP_HIST_N - 1)) ? KTP_NET_SEND_GAP_HIST_N - 1 : (int)bin;
+	++g_ktp_net_send_gap_hist[b];
+	++g_ktp_net_send_gaps;
+}
+
+void KTP_NetSendForget(int slot)
+{
+	if (slot >= 0 && slot < MAX_CLIENTS)
+		g_ktp_net_send_last[slot] = 0.0;
+}
+
+uint32 KTP_NetSendGapPercentileUs(int pct)
+{
+	return KTP_HistPercentile(g_ktp_net_send_gap_hist, KTP_NET_SEND_GAP_HIST_N, g_ktp_net_send_gaps, pct)
+		* KTP_NET_SEND_GAP_BIN_US;
 }
 
 void KTP_RewindAttempt(int slot, qboolean proxy)
@@ -9818,6 +9856,8 @@ void KTP_ProfileResetInterval(void)
 	g_ktp_net_drops = 0;
 	g_ktp_net_latzero = 0;
 	g_ktp_net_updates = 0;
+	Q_memset(g_ktp_net_send_gap_hist, 0, sizeof(g_ktp_net_send_gap_hist));
+	g_ktp_net_send_gaps = 0;
 	g_ktp_net_choke_peak = 0;
 	g_ktp_net_loss_peak = 0.0f;
 	g_ktp_net_latency_peak = 0.0f;
@@ -10385,10 +10425,13 @@ void EXT_FUNC SV_Frame_Internal()
 				// updates_worst_n on net_detail:, divided by the interval.
 				// lat_pop=/jit_pop= say how many clients a latency figure
 				// describes; every _worst field names only one of them.
+				// send_gap_p95/p99 are the gap between datagrams to one client,
+				// pooled over clients, in us (10 us bins). Appended last: the
+				// aggregator's parsers are not end-anchored.
 				int net_lat_pop[KTP_NET_LAT_POP_N];
 				int net_jit_pop[KTP_NET_JIT_POP_N];
 				int net_connecting = KTP_NetPopulation(net_lat_pop, net_jit_pop);
-				Log_Printf("[KTP_PROFILE] net: clients=%d unlag=%d lagcomp_off=%d ignorecmd_hits=%u drops=%u latzero=%u choke_peak=%d loss_worst=%.0f latency_worst=%.1fms jitter_worst=%.1fms maxunlag=%.0fms maxunlag_hits=%u maxunlag_excess_worst=%.1fms shadow=%.0fms shadow_hits=%u shadow_worst=%.1fms updates=%u subinterval=%u connecting=%d synth_ms=%u interp_cap_hits=%u interp_floor_hits=%u interp_diff_worst=%.1fms lat_pop=%d/%d/%d/%d/%d/%d/%d jit_pop=%d/%d/%d/%d/%d\n",
+				Log_Printf("[KTP_PROFILE] net: clients=%d unlag=%d lagcomp_off=%d ignorecmd_hits=%u drops=%u latzero=%u choke_peak=%d loss_worst=%.0f latency_worst=%.1fms jitter_worst=%.1fms maxunlag=%.0fms maxunlag_hits=%u maxunlag_excess_worst=%.1fms shadow=%.0fms shadow_hits=%u shadow_worst=%.1fms updates=%u subinterval=%u connecting=%d synth_ms=%u interp_cap_hits=%u interp_floor_hits=%u interp_diff_worst=%.1fms lat_pop=%d/%d/%d/%d/%d/%d/%d jit_pop=%d/%d/%d/%d/%d send_gap_p95=%uus send_gap_p99=%uus\n",
 					net_clients, sv_unlag.value != 0.0f ? 1 : 0, net_lagcomp_off,
 					g_ktp_net_ignorecmd_hits, g_ktp_net_drops, g_ktp_net_latzero,
 					g_ktp_net_choke_peak, g_ktp_net_loss_peak,
@@ -10409,7 +10452,8 @@ void EXT_FUNC SV_Frame_Internal()
 					g_ktp_net_interp_diff_peak * 1000.0,
 					net_lat_pop[0], net_lat_pop[1], net_lat_pop[2], net_lat_pop[3],
 					net_lat_pop[4], net_lat_pop[5], net_lat_pop[6],
-					net_jit_pop[0], net_jit_pop[1], net_jit_pop[2], net_jit_pop[3], net_jit_pop[4]);
+					net_jit_pop[0], net_jit_pop[1], net_jit_pop[2], net_jit_pop[3], net_jit_pop[4],
+					KTP_NetSendGapPercentileUs(95), KTP_NetSendGapPercentileUs(99));
 				// Slot→name detail so the aggregates are actionable without a
 				// status query. Slots index a persistent array, so a client who
 				// left mid-interval leaves a stale name — same caveat as

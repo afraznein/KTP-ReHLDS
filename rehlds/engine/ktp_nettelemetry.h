@@ -20,6 +20,17 @@ extern uint32 g_ktp_net_latzero_slot[MAX_CLIENTS];
 extern uint32 g_ktp_net_updates;
 extern uint32 g_ktp_net_updates_slot[MAX_CLIENTS];
 
+// Gap between consecutive datagrams to one client, pooled over clients for net:.
+// A late frame delays the send, and the ack/arrival gaps cannot separate that from
+// the client's own packet rate. 10 us bins; the last bin also holds every longer gap.
+#define KTP_NET_SEND_GAP_BIN_US 10
+#define KTP_NET_SEND_GAP_HIST_N 8192
+extern uint32 g_ktp_net_send_gap_hist[KTP_NET_SEND_GAP_HIST_N];
+extern uint32 g_ktp_net_send_gaps;
+// realtime of the client's previous datagram, 0 = none since connect or since it
+// last fell out of the entity-update path. Survives the interval reset.
+extern double g_ktp_net_send_last[MAX_CLIENTS];
+
 // Rewind outcome from SV_SetupMove. net: describes the network a shot rode;
 // these describe whether the rewind that judges the shot happened at all.
 extern uint32 g_ktp_rewind_attempts;
@@ -130,6 +141,10 @@ void KTP_NetSampleLoss(int slot, qboolean proxy, float loss);
 void KTP_NetSampleInterp(int slot, qboolean proxy, float declared, float used, qboolean capped, qboolean floored);
 void KTP_NetSampleIgnoreCmd(int slot, qboolean proxy);
 void KTP_NetSampleUpdate(int slot, qboolean proxy);
+void KTP_NetSampleSend(int slot, qboolean proxy, double now);
+void KTP_NetSendForget(int slot);
+// Percentile of this interval's send gaps in microseconds, to the nearest 10; 0 when none.
+uint32 KTP_NetSendGapPercentileUs(int pct);
 void KTP_RewindAttempt(int slot, qboolean proxy);
 void KTP_RewindMiss(int slot, qboolean proxy);
 void KTP_RewindDepth(int slot, qboolean proxy, float depth);
