@@ -10,6 +10,19 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
 
 ### Fixed
 
+- **Entities that span more than 48 BSP leaves no longer walk the world tree on every visibility
+  check.** For such an entity `SV_LinkEdict` keeps only a `headnode`, and `SV_CheckVisibility` called
+  `CM_HeadnodeVisible`, which walks every node under it per entity, per client, per update; when the
+  entity is hidden it walks the whole subtree. On `dod_catania_a3` (109 such entities, one spanning
+  5,420 leaves) SEND took about 1.06 ms a frame against 0.03-0.10 ms on other maps. The set of
+  leaves under a node is fixed for a map, so each headnode now gets a bitmask of those leaves the
+  first time it is tested, and the test is an AND with the PVS row. The answer is the walk's
+  answer, including which leaf it reports first, so the entity's visible-leaf cache fills the same
+  way and nothing changes in what is sent. Masks live in a side table keyed by node and are
+  dropped at map spawn; `edict_t` and the extension ABI are unchanged. A tree the mask cannot
+  mirror, or a table past 16 MB, keeps the walk. `ktp_headnode_mask 0` restores the stock walk,
+  read on every call. Offline on catania's BSP the test went from 6.8 us to 10 ns per check.
+
 - **A drop in the first 10 s of a live half is no longer filed as `prelive`, and a drop in the 15 s
   after a half is no longer filed under it.** A disconnect's `net_client` slice takes the label of
   the last `ktp_net_flush`, which at go-live is the `prelive` flush and after a half is that half's
