@@ -863,3 +863,15 @@ network, and the `rewind:` depth fields are computed from that estimate, so all 
 the estimate is smoother.
 Comparing any of them across the arms measures the estimator against itself. Procedure and endpoint:
 `ESTIMATOR_AB_RUNBOOK.md` in `afraznein/KTPDoDServerConfig`.
+
+### `ktp_headnode_mask` (default 1) — headnode visibility from a per-node mask
+
+An entity over `MAX_ENT_LEAFS` (48) leaves keeps only a `headnode`, and `SV_CheckVisibility` used to
+walk the world tree under it (`CM_HeadnodeVisible`) per entity, per client, per update. With the cvar
+on, each headnode gets a bitmask of the non-solid leaves under it on first use and the test is an AND
+with the PVS row (`ktp_headnodevis.h`). ⛔ **It must return the walk's answer, including the FIRST leaf
+the walk reaches** — that leaf goes into the entity's 48-slot visible-leaf cache, so a different but
+also-visible leaf would change later return values (1 vs 2). The mask is the SUBTREE's leaves, not
+the leaves the entity touches; a touched-leaf set culls more and changes what is sent.
+`KtpHeadnodeVis` unit tests compare against the real `CM_HeadnodeVisible` and against the cvar-off
+`SV_CheckVisibility` call by call. `0` is the stock walk, read per call.

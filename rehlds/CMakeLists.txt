@@ -116,6 +116,7 @@ set(PROJECT_PUBLIC_DIR
 )
 
 set(ENGINE_SRCS
+	engine/ktp_headnodevis.h
 	engine/ktp_nettelemetry.h
 	engine/ktp_pushtelemetry.h
 	engine/ktp_rewind.h
@@ -197,6 +198,7 @@ set(UNITTESTS_SRCS
 	unittests/info_tests.cpp
 	unittests/ktp_conprintf_thread_tests.cpp
 	unittests/ktp_doorguard_tests.cpp
+	unittests/ktp_headnodevis_tests.cpp
 	unittests/ktp_nettelemetry_tests.cpp
 	unittests/ktp_pause_rcon_tests.cpp
 	unittests/ktp_rcon_redact_tests.cpp
