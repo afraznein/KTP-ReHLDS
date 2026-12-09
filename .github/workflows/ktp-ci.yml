@@ -178,7 +178,7 @@ jobs:
           REF: ${{ steps.amxx.outputs.ref }}
         run: |
           set -euo pipefail
-          for h in ktp_rewind_api.h ktp_rewind_shift_api.h; do
+          for h in ktp_rewind_api.h ktp_rewind_shift_api.h ktp_rewind_frame_api.h; do
             src=rehlds/public/rehlds/$h
             dst=ktpamxx/public/resdk/engine/$h
             test -f "$src" || { echo "::error::$src missing from the engine -- dead probe"; exit 1; }
