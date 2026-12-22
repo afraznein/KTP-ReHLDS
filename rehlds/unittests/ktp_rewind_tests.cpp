@@ -1,9 +1,12 @@
 #include "precompiled.h"
 #include "ktp_rewind.h"
+#include "ktp_nettelemetry.h"
 #include "rehlds_tests_shared.h"
 #include "cppunitlite/TestHarness.h"
 
 void* EXT_FUNC Rehlds_GetPluginApi(const char *name);
+
+extern bool g_ktp_profiling_enabled;
 
 static client_t s_rw_clients[2];
 static client_frame_t s_rw_frames[MULTIPLAYER_BACKUP];
@@ -29,6 +32,7 @@ public:
 		m_maxunlag = sv_maxunlag.value;
 		m_push = sv_unlagpush.value;
 		m_estimator = sv_unlag_estimator.value;
+		m_percmd = sv_unlag_percmd.value;
 		m_realtime = realtime;
 		m_frame_gap = g_ktp_frame_gap;
 		m_allow = gEntityInterface.pfnAllowLagCompensation;
@@ -45,6 +49,7 @@ public:
 		sv_maxunlag.value = 0.3f;
 		sv_unlagpush.value = 0.0f;
 		sv_unlag_estimator.value = 0.0f;
+		sv_unlag_percmd.value = 0.0f;
 		realtime = 100.0;
 		g_ktp_frame_gap = 0.0025;
 		s_rw_allow = 1;
@@ -82,6 +87,7 @@ public:
 		sv_maxunlag.value = m_maxunlag;
 		sv_unlagpush.value = m_push;
 		sv_unlag_estimator.value = m_estimator;
+		sv_unlag_percmd.value = m_percmd;
 		realtime = m_realtime;
 		g_ktp_frame_gap = m_frame_gap;
 		gEntityInterface.pfnAllowLagCompensation = m_allow;
@@ -119,6 +125,7 @@ private:
 	float m_maxunlag;
 	float m_push;
 	float m_estimator;
+	float m_percmd;
 	double m_realtime;
 	double m_frame_gap;
 	int (*m_allow)(void);
@@ -433,4 +440,534 @@ TEST(WantEqualsDepthUnlessClamped, KtpRewind, 1000)
 
 	CHECK("sweep never left the clamp", unclamped > 0);
 	CHECK("sweep never separated want from depth", clamped_apart > 0);
+}
+
+// ---- sv_unlag_percmd: whole move packets through the real SV_ParseMove ----
+
+// The target walks along x at this speed and is at 0 now, so where a command sees it
+// says how far back that command's world was.
+static const float PC_SPEED = 200.0f;
+static const float PC_BASE_MS = 150.0f; // latency 100 + interp 50
+static const float PC_TRUE_Y = 40.0f;
+
+struct pc_seen_t
+{
+	float depth_ms;       // from the target's position, not from the record
+	float sample_ms;
+	unsigned int flags;
+	unsigned short buttons;
+	float pm_x;           // where player movement collides with the target
+};
+
+static edict_t s_pc_edicts[3];
+static pc_seen_t s_pc_seen[128];
+static int s_pc_ran;
+static int s_pc_links;
+static int s_pc_drop_shooter_at;
+static int s_pc_move_target_at;
+
+static void PC_SetAbsBox(edict_t *e)
+{
+	for (int i = 0; i < 3; i++)
+	{
+		e->v.absmin[i] = e->v.origin[i] - 16.0f;
+		e->v.absmax[i] = e->v.origin[i] + 16.0f;
+	}
+	if (e == &s_pc_edicts[1])
+		s_pc_links++;
+}
+
+static void PC_CmdStart(const edict_t *, const usercmd_t *cmd, unsigned int)
+{
+	pc_seen_t *s = &s_pc_seen[s_pc_ran];
+	s->depth_ms = -s_pc_edicts[1].v.origin[0] / PC_SPEED * 1000.0f;
+	s->sample_ms = g_ktp_rewind.sample.depth_ms;
+	s->flags = g_ktp_rewind.sample.flags;
+	s->buttons = cmd->buttons;
+}
+
+static void PC_PMMove(struct playermove_s *pm, qboolean)
+{
+	s_pc_seen[s_pc_ran].pm_x = pm->numphysent > 1 ? pm->physents[1].origin[0] : -9999.0f;
+	pm->onground = -1;
+}
+
+static void PC_CmdEnd(const edict_t *)
+{
+	if (s_pc_ran == s_pc_drop_shooter_at)
+		host_client->active = FALSE;
+	if (s_pc_ran == s_pc_move_target_at)
+	{
+		s_pc_edicts[1].v.origin[0] = 200.0f;
+		SV_LinkEdict(&s_pc_edicts[1], FALSE);
+	}
+	s_pc_ran++;
+}
+
+static void PC_Think(edict_t *) {}
+
+static void PC_Field(delta_description_t *f, const char *name, int type, int offset, int size, int bits)
+{
+	Q_memset(f, 0, sizeof(*f));
+	Q_strcpy(f->fieldName, name);
+	f->fieldType = type;
+	f->fieldOffset = offset;
+	f->fieldSize = size;
+	f->significant_bits = bits;
+	f->premultiply = 1.0f;
+	f->postmultiply = 1.0f;
+}
+
+class KtpPerCommandFixture : public KtpRewindFixture
+{
+public:
+	KtpPerCommandFixture()
+	{
+		m_edicts = g_psv.edicts;
+		m_world = g_psv.worldmodel;
+		m_active = g_psv.active;
+		m_paused = g_psv.paused;
+		m_funcs = gEntityInterface;
+		m_host_client = host_client;
+		m_sv_player = sv_player;
+		m_pmove = pmove;
+		m_message = net_message;
+		m_net_drop = net_drop;
+		m_sv_delta = g_sv_delta;
+
+		m_limit = g_psvs.maxclientslimit;
+		g_psvs.maxclientslimit = 2;
+		Rehlds_Interfaces_InitClients();
+
+		Q_memset(s_pc_edicts, 0, sizeof(s_pc_edicts));
+		Q_memset(&m_model, 0, sizeof(m_model));
+		for (int i = 0; i < 3; i++)
+		{
+			m_model.mins[i] = -4096.0f;
+			m_model.maxs[i] = 4096.0f;
+		}
+		g_psv.edicts = s_pc_edicts;
+		m_num_edicts = g_psv.num_edicts;
+		g_psv.num_edicts = 3;
+		g_psv.worldmodel = &m_model;
+		g_psv.active = TRUE;
+		g_psv.paused = FALSE;
+		gEntityInterface.pfnSetAbsBox = &PC_SetAbsBox;
+		gEntityInterface.pfnCmdStart = &PC_CmdStart;
+		gEntityInterface.pfnCmdEnd = &PC_CmdEnd;
+		gEntityInterface.pfnPM_Move = &PC_PMMove;
+		gEntityInterface.pfnPlayerPreThink = &PC_Think;
+		gEntityInterface.pfnPlayerPostThink = &PC_Think;
+		SV_ClearWorld();
+
+		target = &s_rw_clients[0];
+		target->active = TRUE;
+		target->edict = &s_pc_edicts[1];
+		target->edict->v.solid = SOLID_SLIDEBOX;
+		target->edict->v.flags = FL_CLIENT;
+		target->edict->v.health = 100.0f;
+		target->edict->v.maxs[2] = 36.0f;
+		target->edict->v.size[2] = 72.0f;
+		target->edict->v.origin[1] = PC_TRUE_Y;
+		SV_LinkEdict(target->edict, FALSE);
+
+		cl->edict = &s_pc_edicts[2];
+		cl->connected = TRUE;
+		cl->movevars = sv_movevars;
+		host_client = cl;
+		sv_player = cl->edict;
+		pmove = &g_svmove;
+
+		for (int i = 0; i < SV_UPDATE_BACKUP; i++)
+		{
+			entity_state_t *e = &m_states[i];
+			Q_memset(e, 0, sizeof(*e));
+			client_frame_t *f = &cl->frames[SV_UPDATE_MASK & (cl->netchan.outgoing_sequence + ~i)];
+			e->number = 1;
+			e->health = 100;
+			e->origin[0] = (float)(f->senttime - realtime) * PC_SPEED;
+			e->origin[1] = PC_TRUE_Y;
+			f->entities.num_entities = 1;
+			f->entities.entities = e;
+		}
+
+		PC_Field(&m_fields[0], "lerp_msec", DT_SHORT, offsetof(usercmd_t, lerp_msec), 1, 9);
+		PC_Field(&m_fields[1], "msec", DT_BYTE, offsetof(usercmd_t, msec), 1, 8);
+		PC_Field(&m_fields[2], "buttons", DT_SHORT, offsetof(usercmd_t, buttons), 1, 16);
+		Q_memset(&m_delta, 0, sizeof(m_delta));
+		m_delta.fieldCount = 3;
+		m_delta.pdd = m_fields;
+		m_info.next = NULL;
+		m_info.name = "usercmd_t";
+		m_info.loadfile = "";
+		m_info.delta = &m_delta;
+		g_sv_delta = &m_info;
+#ifdef REHLDS_OPT_PEDANTIC
+		m_usercmd_delta = g_pusercmddelta;
+		g_pusercmddelta = &m_delta;
+#endif
+#ifdef REHLDS_JIT
+		g_DeltaJitRegistry.CreateAndRegisterDeltaJIT(&m_delta);
+#endif
+		s_pc_drop_shooter_at = -1;
+		s_pc_move_target_at = -1;
+	}
+
+	~KtpPerCommandFixture()
+	{
+#ifdef REHLDS_JIT
+		g_DeltaJitRegistry.Cleanup();
+#endif
+		g_sv_delta = m_sv_delta;
+#ifdef REHLDS_OPT_PEDANTIC
+		g_pusercmddelta = m_usercmd_delta;
+#endif
+		net_drop = m_net_drop;
+		net_message = m_message;
+		pmove = m_pmove;
+		sv_player = m_sv_player;
+		host_client = m_host_client;
+		gEntityInterface = m_funcs;
+		g_psv.paused = m_paused;
+		g_psv.active = m_active;
+		g_psv.worldmodel = m_world;
+		g_psv.edicts = m_edicts;
+		g_psv.num_edicts = m_num_edicts;
+		Rehlds_Interfaces_FreeClients();
+		g_psvs.maxclientslimit = m_limit;
+		Q_memset(truepositions, 0, sizeof(truepositions));
+	}
+
+	// cmds[0] is the newest, as in the engine. lost is what the netchan reports missing.
+	void Packet(usercmd_t *cmds, int numcmds, int numbackup, int lost)
+	{
+		const int seq = cl->netchan.incoming_sequence;
+		Q_memset(m_buf, 0, sizeof(m_buf));
+		net_message.data = m_buf;
+		net_message.maxsize = sizeof(m_buf);
+		net_message.cursize = 0;
+		net_message.flags = SIZEBUF_CHECK_OVERFLOW;
+
+		MSG_WriteByte(&net_message, 0);
+		MSG_WriteByte(&net_message, 0);
+		MSG_WriteByte(&net_message, 0);
+		MSG_WriteByte(&net_message, numbackup);
+		MSG_WriteByte(&net_message, numcmds);
+		usercmd_t null_cmd;
+		Q_memset(&null_cmd, 0, sizeof(null_cmd));
+		usercmd_t *from = &null_cmd;
+		for (int i = numcmds + numbackup - 1; i >= 0; i--)
+		{
+			cmds[i].lerp_msec = 50;
+			MSG_StartBitWriting(&net_message);
+			DELTA_WriteDelta((byte *)from, (byte *)&cmds[i], TRUE, &m_delta, NULL);
+			MSG_EndBitWriting(&net_message);
+			from = &cmds[i];
+		}
+
+		const int len = net_message.cursize - 2;
+		m_buf[0] = (byte)len;
+		m_buf[1] = COM_BlockSequenceCRCByte(&m_buf[2], len, seq);
+		COM_Munge(&m_buf[2], len, seq);
+
+		s_pc_ran = 0;
+		s_pc_links = 0;
+		Q_memset(s_pc_seen, 0, sizeof(s_pc_seen));
+		msg_readcount = 0;
+		msg_badread = 0;
+		g_balreadymoved = 0;
+		// SV_ParseMove adds 1 - numcmds to the netchan's count of missing sequences.
+		net_drop = lost + numcmds - 1;
+		SV_ParseMove(cl);
+		CHECK("control: the packet did not parse", !msg_badread);
+	}
+
+	void CheckRestored(const char *what)
+	{
+		DOUBLES_EQUAL(what, 0.0, target->edict->v.origin[0], 0.0);
+		DOUBLES_EQUAL(what, PC_TRUE_Y, target->edict->v.origin[1], 0.0);
+		DOUBLES_EQUAL(what, -16.0, target->edict->v.absmin[0], 0.0);
+		CHECK(what, !g_ktp_rewind.open);
+	}
+
+	client_t *target;
+
+private:
+	edict_t *m_edicts;
+	int m_num_edicts;
+	int m_limit;
+	model_t *m_world;
+	qboolean m_active;
+	qboolean m_paused;
+	DLL_FUNCTIONS m_funcs;
+	client_t *m_host_client;
+	edict_t *m_sv_player;
+	playermove_t *m_pmove;
+	sizebuf_t m_message;
+	int m_net_drop;
+	delta_info_t *m_sv_delta;
+	delta_t *m_usercmd_delta;
+	model_t m_model;
+	entity_state_t m_states[MULTIPLAYER_BACKUP];
+	delta_description_t m_fields[3];
+	delta_t m_delta;
+	delta_info_t m_info;
+	byte m_buf[1024];
+};
+
+static void PC_Cmd(usercmd_t *cmd, int msec, int buttons)
+{
+	Q_memset(cmd, 0, sizeof(*cmd));
+	cmd->msec = (byte)msec;
+	cmd->buttons = (unsigned short)buttons;
+}
+
+static void PC_CheckSeen(const char *what, int i, double depth_ms)
+{
+	DOUBLES_EQUAL(what, depth_ms, s_pc_seen[i].depth_ms, 0.05);
+	DOUBLES_EQUAL(what, depth_ms, s_pc_seen[i].sample_ms, 0.05);
+	// Movement collides with the target where it really is, whatever the rewind.
+	DOUBLES_EQUAL(what, 0.0, s_pc_seen[i].pm_x, 0.0);
+}
+
+// Off: one rewind and one restore per packet, every command at the packet's own depth.
+TEST(PerCommandOffIsOneRewindPerPacket, KtpRewind, 5000)
+{
+	EngineInitializer engInitGuard;
+	KtpPerCommandFixture f;
+	unsigned int rng = 1;
+	int batched = 0;
+
+	for (int n = 0; n < 500; n++)
+	{
+		usercmd_t cmds[64];
+		int numcmds = 1 + n % 6;
+		int numbackup = n % 3;
+		int lost = (n / 7) % 5;
+		for (int i = 0; i < numcmds + numbackup; i++)
+		{
+			rng = rng * 1103515245u + 12345u;
+			PC_Cmd(&cmds[i], (rng >> 16) % 40, (rng >> 24) & (IN_ATTACK | IN_FORWARD));
+		}
+		f.Packet(cmds, numcmds, numbackup, lost);
+
+		LONGS_EQUAL("commands run", numcmds + lost, s_pc_ran);
+		LONGS_EQUAL("one rewind, one restore", 2, s_pc_links);
+		for (int i = 0; i < s_pc_ran; i++)
+		{
+			PC_CheckSeen("off depth", i, PC_BASE_MS);
+			UINT32_EQUALS("off flags", KTP_REWIND_ATTEMPTED | KTP_REWIND_REACHED, s_pc_seen[i].flags);
+		}
+		f.CheckRestored("off restore");
+		batched += numcmds > 1;
+	}
+	CHECK("control: no batched packet was sent", batched > 0);
+}
+
+TEST(PerCommandJudgesEachShotAtItsOwnTime, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	KtpPerCommandFixture f;
+	sv_unlag_percmd.value = 1.0f;
+	usercmd_t cmds[8];
+
+	// Uneven msec, so counting a command's own msec or skipping the newest shows.
+	PC_Cmd(&cmds[0], 4, IN_ATTACK);
+	PC_Cmd(&cmds[1], 7, IN_ATTACK);
+	PC_Cmd(&cmds[2], 9, IN_ATTACK);
+	f.Packet(cmds, 3, 0, 0);
+	LONGS_EQUAL("commands run", 3, s_pc_ran);
+	PC_CheckSeen("oldest", 0, PC_BASE_MS + 11.0);
+	PC_CheckSeen("middle", 1, PC_BASE_MS + 4.0);
+	PC_CheckSeen("newest is unshifted", 2, PC_BASE_MS);
+	LONGS_EQUAL("one rewind per firing command", 6, s_pc_links);
+	UINT32_EQUALS("flags", KTP_REWIND_ATTEMPTED | KTP_REWIND_REACHED | KTP_REWIND_PER_COMMAND, s_pc_seen[0].flags);
+	f.CheckRestored("three shots");
+
+	// One command per packet: nothing to correct, same work as off.
+	f.Packet(cmds, 1, 0, 0);
+	PC_CheckSeen("single", 0, PC_BASE_MS);
+	LONGS_EQUAL("single links", 2, s_pc_links);
+
+	// Nobody firing: the packet's own rewind and no more.
+	for (int i = 0; i < 3; i++)
+		cmds[i].buttons = IN_FORWARD | IN_JUMP;
+	f.Packet(cmds, 3, 0, 0);
+	for (int i = 0; i < 3; i++)
+		PC_CheckSeen("not firing", i, PC_BASE_MS);
+	LONGS_EQUAL("not firing links", 2, s_pc_links);
+
+	// A shot in the middle: the commands around it keep the packet's rewind.
+	cmds[1].buttons = IN_ATTACK2;
+	f.Packet(cmds, 3, 0, 0);
+	PC_CheckSeen("before the shot", 0, PC_BASE_MS);
+	PC_CheckSeen("the shot", 1, PC_BASE_MS + 4.0);
+	PC_CheckSeen("after the shot", 2, PC_BASE_MS);
+	LONGS_EQUAL("middle shot links", 6, s_pc_links);
+	f.CheckRestored("middle shot");
+
+	// A command over 50 ms runs in two halves, both at its own time.
+	PC_Cmd(&cmds[0], 6, 0);
+	PC_Cmd(&cmds[1], 80, IN_ATTACK);
+	f.Packet(cmds, 2, 0, 0);
+	LONGS_EQUAL("split run", 3, s_pc_ran);
+	PC_CheckSeen("first half", 0, PC_BASE_MS + 6.0);
+	PC_CheckSeen("second half", 1, PC_BASE_MS + 6.0);
+	PC_CheckSeen("after the split", 2, PC_BASE_MS);
+	f.CheckRestored("split");
+}
+
+TEST(PerCommandCountsBackupsAndNotReplays, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	KtpPerCommandFixture f;
+	sv_unlag_percmd.value = 1.0f;
+	usercmd_t cmds[8];
+
+	PC_Cmd(&cmds[0], 5, IN_ATTACK);
+	PC_Cmd(&cmds[1], 6, IN_ATTACK);
+	PC_Cmd(&cmds[2], 7, IN_ATTACK);
+	PC_Cmd(&cmds[3], 8, IN_ATTACK);
+
+	// Two new, one of the two backups recovered.
+	f.Packet(cmds, 2, 2, 1);
+	LONGS_EQUAL("one backup run", 3, s_pc_ran);
+	PC_CheckSeen("recovered backup", 0, PC_BASE_MS + 11.0);
+	PC_CheckSeen("older new", 1, PC_BASE_MS + 5.0);
+	PC_CheckSeen("newest", 2, PC_BASE_MS);
+	f.CheckRestored("backup");
+
+	// Four lost, two recoverable: the first two are replays of the previous packet's command.
+	PC_Cmd(&f.cl->lastcmd, 9, IN_ATTACK);
+	f.cl->lastcmd.lerp_msec = 50;
+	f.Packet(cmds, 2, 2, 4);
+	LONGS_EQUAL("replays and backups run", 6, s_pc_ran);
+	PC_CheckSeen("replay 1", 0, PC_BASE_MS);
+	PC_CheckSeen("replay 2", 1, PC_BASE_MS);
+	PC_CheckSeen("oldest backup", 2, PC_BASE_MS + 18.0);
+	PC_CheckSeen("newer backup", 3, PC_BASE_MS + 11.0);
+	PC_CheckSeen("older new after replay", 4, PC_BASE_MS + 5.0);
+	PC_CheckSeen("newest after replay", 5, PC_BASE_MS);
+	f.CheckRestored("replay");
+
+	// Past the engine's 24-drop gate nothing lost is run at all.
+	f.Packet(cmds, 2, 2, 30);
+	LONGS_EQUAL("only new commands run", 2, s_pc_ran);
+	PC_CheckSeen("older new past the gate", 0, PC_BASE_MS + 5.0);
+	f.CheckRestored("drop gate");
+}
+
+TEST(PerCommandComposesWithTheOtherCvars, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	usercmd_t cmds[8];
+	PC_Cmd(&cmds[0], 40, IN_ATTACK);
+	PC_Cmd(&cmds[1], 40, IN_ATTACK);
+	{
+		// The shift is spent inside sv_maxunlag, so a forged msec cannot buy extra rewind.
+		KtpPerCommandFixture f;
+		sv_unlag_percmd.value = 1.0f;
+		f.cl->latency = 0.28f;
+		f.Packet(cmds, 2, 0, 0);
+		PC_CheckSeen("clamped shift", 0, 350.0);
+		CHECK("clamped shift is not flagged", s_pc_seen[0].flags & KTP_REWIND_CLAMPED);
+		PC_CheckSeen("newest under the ceiling", 1, 330.0);
+		CHECK("newest was flagged clamped", !(s_pc_seen[1].flags & KTP_REWIND_CLAMPED));
+		f.CheckRestored("clamp");
+	}
+	{
+		KtpPerCommandFixture f;
+		sv_unlag_percmd.value = 1.0f;
+		sv_unlagpush.value = 0.02f;
+		sv_unlag_estimator.value = 1.0f;
+		f.Packet(cmds, 2, 0, 0);
+		PC_CheckSeen("pushed", 0, PC_BASE_MS + 20.0);
+		PC_CheckSeen("pushed newest", 1, PC_BASE_MS - 20.0);
+		CHECK("estimator bit lost", s_pc_seen[0].flags & KTP_REWIND_ESTIMATOR);
+		CHECK("per-command bit lost", s_pc_seen[0].flags & KTP_REWIND_PER_COMMAND);
+	}
+	{
+		// A paused server zeroes msec and buttons, so there is nothing to shift by.
+		KtpPerCommandFixture f;
+		sv_unlag_percmd.value = 1.0f;
+		g_psv.paused = TRUE;
+		f.Packet(cmds, 2, 0, 0);
+		PC_CheckSeen("paused", 0, PC_BASE_MS);
+		LONGS_EQUAL("paused links", 2, s_pc_links);
+		f.CheckRestored("paused");
+	}
+	{
+		KtpPerCommandFixture f;
+		sv_unlag_percmd.value = 1.0f;
+		sv_unlag.value = 0.0f;
+		f.Packet(cmds, 2, 0, 0);
+		DOUBLES_EQUAL("sv_unlag 0 rewound", 0.0, s_pc_seen[0].depth_ms, 0.0);
+		LONGS_EQUAL("sv_unlag 0 relinked", 0, s_pc_links);
+		f.CheckRestored("sv_unlag 0");
+	}
+	{
+		KtpPerCommandFixture f;
+		sv_unlag_percmd.value = 1.0f;
+		f.cl->fakeclient = TRUE;
+		f.Packet(cmds, 2, 0, 0);
+		LONGS_EQUAL("a bot was compensated", 0, s_pc_links);
+	}
+	{
+		// Every frame is newer than the target time: nothing moves, and nothing is left open.
+		KtpPerCommandFixture f;
+		sv_unlag_percmd.value = 1.0f;
+		for (int i = 0; i < SV_UPDATE_BACKUP; i++)
+			f.cl->frames[i].senttime = realtime;
+		f.Packet(cmds, 2, 0, 0);
+		DOUBLES_EQUAL("history miss rewound", 0.0, s_pc_seen[0].depth_ms, 0.0);
+		CHECK("history miss reached", !(s_pc_seen[0].flags & KTP_REWIND_REACHED));
+		f.CheckRestored("history miss");
+	}
+}
+
+TEST(PerCommandKeepsTheTruePositions, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	usercmd_t cmds[8];
+	for (int i = 0; i < 3; i++)
+		PC_Cmd(&cmds[i], 5, IN_ATTACK);
+	{
+		// Teleported by the first shot: later rewinds must hand back the new place, not the old.
+		KtpPerCommandFixture f;
+		sv_unlag_percmd.value = 1.0f;
+		s_pc_move_target_at = 0;
+		f.Packet(cmds, 3, 0, 0);
+		PC_CheckSeen("before the teleport", 0, PC_BASE_MS + 10.0);
+		DOUBLES_EQUAL("movement saw the old place", 200.0, s_pc_seen[1].pm_x, 0.0);
+		DOUBLES_EQUAL("teleport undone", 200.0, f.target->edict->v.origin[0], 0.0);
+	}
+	{
+		// A shooter gone mid-packet: no second rewind over positions that were not restored.
+		KtpPerCommandFixture f;
+		sv_unlag_percmd.value = 1.0f;
+		s_pc_drop_shooter_at = 0;
+		f.Packet(cmds, 3, 0, 0);
+		LONGS_EQUAL("rewound again for a gone shooter", 1, s_pc_links);
+		CHECK("the open rewind was thrown away", truepositions[0].active && truepositions[0].needrelink);
+		DOUBLES_EQUAL("true position lost", PC_TRUE_Y, truepositions[0].oldorg[1], 0.0);
+	}
+}
+
+TEST(PerCommandCountsPacketSamplesOnce, KtpRewind, 1000)
+{
+	KtpRewindFixture f;
+	bool profiling = g_ktp_profiling_enabled;
+	uint32 attempts = g_ktp_rewind_attempts;
+	uint32 floored = g_ktp_net_interp_floor_hits;
+	g_ktp_profiling_enabled = true;
+	f.cl->lastcmd.lerp_msec = 5;
+
+	f.Setup();
+	SV_RestoreMove(f.cl);
+	SV_SetupMove(f.cl, 10, false);
+	SV_RestoreMove(f.cl);
+	g_ktp_profiling_enabled = profiling;
+
+	UINT32_EQUALS("rewinds are counted each time", 2u, g_ktp_rewind_attempts - attempts);
+	UINT32_EQUALS("the packet's interp once", 1u, g_ktp_net_interp_floor_hits - floored);
 }

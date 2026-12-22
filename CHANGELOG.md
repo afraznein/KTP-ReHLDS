@@ -10,6 +10,26 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
 
 ### Added
 
+- **`sv_unlag_percmd` (new, default `0`): judge each shot at its own command's time, for an A/B.**
+  A move packet can carry several commands (a client whose `cl_cmdrate` is under its framerate, or
+  backups recovered after loss), and `SV_ParseMove` rewinds the other players once for all of them,
+  to a time taken from the packet. An older command in the packet was generated earlier, by the
+  sum of the `msec` of the commands after it, so its shot is judged against a world that much too
+  new. With `1`, a command holding `IN_ATTACK` or `IN_ATTACK2` gets the rewind moved back by that
+  sum; recovered backups count, `lastcmd` replays do not (no client frame is behind them). A
+  command holding neither button keeps the packet's rewind, which is what it gets today, so a
+  packet with nobody firing still costs one rewind, and a firing one at most one per command.
+  Every move restores the true positions first. The shift is added to the latency
+  before the 1.5 s cap and `sv_maxunlag`, so a client cannot buy rewind with a forged `msec`; at
+  the ceiling there is nothing left to shift. It composes with `sv_unlagpush`, `sv_unlagsamples`
+  and `sv_unlag_estimator`. With `0` the packet takes one `SV_SetupMove` and one `SV_RestoreMove`
+  with a shift of 0, as before.
+  Telemetry: bit 7 of the `ktp_rewind_v1` flags is set while the cvar is on
+  (`KTP_REWIND_PER_COMMAND`, in the engine's `ktp_rewind.h`; a consumer that masks the flags to 7
+  bits does not see it), and `depth_ms` / `want_ms` include the shift. `rewind:` counts every
+  rewind performed, so on an armed server `attempts` can exceed the packet count; the
+  `maxunlag` and `shadow` counts are per rewind too, the interp counts stay per packet.
+
 - **Per-shot frame gap, as the named plugin API `ktp_rewind_frame_v1`.** The rewind record now
   carries `realtime - oldrealtime` of the server frame running the packet, in microseconds, taken
   in `Host_FilterTime` before `host_frametime`'s 0.25 s clamp. `GetFrameGap(slot, &gap_us)` follows

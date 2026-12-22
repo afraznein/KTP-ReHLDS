@@ -73,6 +73,7 @@ extern cvar_t sv_maxunlag_shadow;
 extern cvar_t sv_unlagpush;
 extern cvar_t sv_unlagsamples;
 extern cvar_t sv_unlag_estimator;
+extern cvar_t sv_unlag_percmd;
 extern cvar_t mp_consistency;
 extern cvar_t sv_voiceenable;
 
@@ -100,7 +101,7 @@ int SV_UnlagCheckTeleport(vec_t *v1, vec_t *v2);
 void SV_GetTrueOrigin(int player, vec_t *origin);
 void SV_GetTrueMinMax(int player, float **fmin, float **fmax);
 entity_state_t *SV_FindEntInPack(int index, packet_entities_t *pack);
-void SV_SetupMove(client_t *_host_client);
+void SV_SetupMove(client_t *_host_client, int cmd_age_ms = 0, bool packet_start = true);
 void SV_RestoreMove(client_t *_host_client);
 void SV_ParseStringCommand(client_t *pSenderClient);
 void SV_ParseDelta(client_t *pSenderClient);

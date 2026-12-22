@@ -140,6 +140,8 @@ cvar_t sv_unlagpush = { "sv_unlagpush", "0.0", 0, 0.0f, NULL };
 cvar_t sv_unlagsamples = { "sv_unlagsamples", "1", 0, 0.0f, NULL };
 // 1 = median of recent per-frame samples, last good value kept, change per packet limited. 0 = stock.
 cvar_t sv_unlag_estimator = { "sv_unlag_estimator", "0", 0, 0.0f, NULL };
+// 1 = a firing command is judged at its own time within the packet. 0 = one rewind per packet.
+cvar_t sv_unlag_percmd = { "sv_unlag_percmd", "0", 0, 0.0f, NULL };
 cvar_t mp_consistency = { "mp_consistency", "1", FCVAR_SERVER, 0.0f, NULL };
 cvar_t sv_voiceenable = { "sv_voiceenable", "1", FCVAR_SERVER | FCVAR_ARCHIVE, 0.0f, NULL };
 
@@ -877,7 +879,7 @@ void SV_RunCmd(usercmd_t *ucmd, int random_seed)
 
 
 	// KTP: SV_SetupMove/SV_RestoreMove moved to SV_ParseMove (once per packet, not per cmd)
-	// targettime is constant across all cmds in a packet — no need to recompute lag comp per cmd
+	// One rewind serves every cmd in the packet unless sv_unlag_percmd is on
 
 #ifdef REHLDS_FIXES
 	if (sv_usercmd_custom_random_seed.value)
@@ -1400,7 +1402,9 @@ entity_state_t *SV_FindEntInPack(int index, packet_entities_t *pack)
 	return NULL;
 }
 
-void SV_SetupMove(client_t *_host_client)
+// cmd_age_ms: how much older than the packet's newest command the target time should be.
+// packet_start: false on a repeat within one packet, so per-packet samples count once.
+void SV_SetupMove(client_t *_host_client, int cmd_age_ms, bool packet_start)
 {
 	struct client_s *cl;
 	float cl_interptime;
@@ -1430,6 +1434,8 @@ void SV_SetupMove(client_t *_host_client)
 	g_ktp_rewind.sequence = _host_client->netchan.incoming_sequence;
 	g_ktp_rewind.open = TRUE;
 	g_ktp_rewind.sample.flags = (sv_unlag_estimator.value != 0.0f) ? KTP_REWIND_ESTIMATOR : 0u;
+	if (sv_unlag_percmd.value != 0.0f)
+		g_ktp_rewind.sample.flags |= KTP_REWIND_PER_COMMAND;
 	g_ktp_rewind.sample.depth_ms = 0.0f;
 	g_ktp_rewind.sample.want_ms = 0.0f;
 	g_ktp_rewind.frame_gap_us = (float)(g_ktp_frame_gap * 1.0e6);
@@ -1467,7 +1473,8 @@ void SV_SetupMove(client_t *_host_client)
 		truepositions[i].oldabsmax[2] = cl->edict->v.absmax[2];
 	}
 
-	float clientLatency = _host_client->latency;
+	// Added before the ceilings: msec is the client's word, so sv_maxunlag must bound it.
+	float clientLatency = _host_client->latency + cmd_age_ms / 1000.0f;
 	if (clientLatency > 1.5)
 	{
 		clientLatency = 1.5f;
@@ -1522,7 +1529,7 @@ void SV_SetupMove(client_t *_host_client)
 		ktp_interp_floored = TRUE;
 	}
 
-	if (g_ktp_profiling_enabled)
+	if (g_ktp_profiling_enabled && packet_start)
 		KTP_NetSampleInterp(ktp_shooter, _host_client->proxy, ktp_interp_declared, cl_interptime,
 			ktp_interp_capped, ktp_interp_floored);
 
@@ -1800,6 +1807,42 @@ void SV_RestoreMove(client_t *_host_client)
 	}
 }
 
+int KTP_RewindCmdAge(const usercmd_t *cmds, int index)
+{
+	if (!(cmds[index].buttons & (IN_ATTACK | IN_ATTACK2)))
+		return 0;
+
+	// A command's msec is the frame that ended at its own time, so only newer ones count.
+	int msec = 0;
+	for (int i = 0; i < index; i++)
+		msec += cmds[i].msec;
+
+	return msec;
+}
+
+int KTP_RewindFirstCmd(int numcmds, int numbackup, int drop)
+{
+	if (drop <= 0 || drop >= 24)
+		return numcmds - 1;
+
+	return drop > numbackup ? -1 : numcmds + drop - 1;
+}
+
+void KTP_RewindToAge(client_t *cl, int age_ms, int *current_ms)
+{
+	if (age_ms == *current_ms)
+		return;
+
+	// SV_RestoreMove refuses in these states, and a second setup would then record
+	// rewound positions as the true ones.
+	if (!cl->active || !cl->lw || !cl->lc || sv_unlag.value == 0.0f)
+		return;
+
+	SV_RestoreMove(cl);
+	SV_SetupMove(cl, age_ms, false);
+	*current_ms = age_ms;
+}
+
 // KTP: Forward declaration for SV_ClientCommand
 void SV_ClientCommand(edict_t *pEdict);
 void SV_ParseStringCommand(client_t *pSenderClient)
@@ -2070,10 +2113,18 @@ void SV_ParseMove(client_t *pSenderClient)
 		g_ktp_runcmd_acc_postthink = 0.0;
 	}
 
-	// KTP: Setup lag compensation once for the entire packet (not per cmd)
-	// targettime depends on client latency + interp, which is constant across all cmds
+	// KTP: Setup lag compensation once for the entire packet (not per cmd). With
+	// sv_unlag_percmd on, the loops below move it to each firing command's own time.
+	const bool ktp_percmd = sv_unlag_percmd.value != 0.0f && !host_client->fakeclient;
+	int ktp_rewind_age = 0;
+	if (ktp_percmd)
+	{
+		int ktp_first = KTP_RewindFirstCmd(numcmds, numbackup, net_drop);
+		if (ktp_first >= 0)
+			ktp_rewind_age = KTP_RewindCmdAge(cmds, ktp_first);
+	}
 	if (!host_client->fakeclient)
-		SV_SetupMove(host_client);
+		SV_SetupMove(host_client, ktp_rewind_age);
 
 	// KTP: Counted before the loops below consume net_drop, while lastcmd is
 	// still the previous packet's command -- the one a replay runs.
@@ -2088,6 +2139,7 @@ void SV_ParseMove(client_t *pSenderClient)
 
 	if (net_drop < 24)
 	{
+		// A replay has no client frame behind it, so it keeps the packet's own rewind.
 		while (net_drop > numbackup)
 		{
 			SV_RunCmd(&host_client->lastcmd, 0);
@@ -2096,6 +2148,8 @@ void SV_ParseMove(client_t *pSenderClient)
 
 		while (net_drop > 0)
 		{
+			if (ktp_percmd)
+				KTP_RewindToAge(host_client, KTP_RewindCmdAge(cmds, numcmds + net_drop - 1), &ktp_rewind_age);
 			SV_RunCmd(&cmds[numcmds + net_drop - 1], host_client->netchan.incoming_sequence - (numcmds + net_drop - 1));
 			net_drop--;
 		}
@@ -2104,6 +2158,8 @@ void SV_ParseMove(client_t *pSenderClient)
 
 	for (int i = numcmds - 1; i >= 0; i--)
 	{
+		if (ktp_percmd)
+			KTP_RewindToAge(host_client, KTP_RewindCmdAge(cmds, i), &ktp_rewind_age);
 		SV_RunCmd(&cmds[i], host_client->netchan.incoming_sequence - i);
 	}
 
