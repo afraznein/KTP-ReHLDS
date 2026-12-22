@@ -864,6 +864,23 @@ the estimate is smoother.
 Comparing any of them across the arms measures the estimator against itself. Procedure and endpoint:
 `ESTIMATOR_AB_RUNBOOK.md` in `afraznein/KTPDoDServerConfig`.
 
+### `sv_unlag_percmd` (default 0) — each shot at its own command's time, for an A/B only
+
+`SV_SetupMove` runs once per packet, at `realtime - latency - interp`. `1` moves that rewind back, for
+a command holding an attack button, by the summed `msec` of the newer commands in the packet
+(`KTP_RewindCmdAge`; a command's own `msec` is NOT in its age). Recovered backups count, `lastcmd`
+replays do not. Commands holding no attack button keep the packet's rewind rather than none: `dod.so`
+is closed, so "this command cannot trace" is not provable, and the fallback is what they get today.
+
+- Ages are integer ms on purpose: a float age compared unequal to itself under x87 and re-ran the rewind.
+- The age goes in BEFORE the `sv_maxunlag` clamp, so the shift cannot take a shot past `sv_maxunlag`. Keep it there.
+- **It corrects commands relative to each other, not the packet's anchor.** `SV_ExecuteClientMessage`
+  takes `next_messageinterval` off the raw round trip, so with `sv_unlagsamples 1` the newest command is
+  judged at `senttime(acked) + next_messageinterval - interp`, whenever in the
+  update interval it was generated. If that is off, every command inherits it.
+- In an A/B, `rw_depth` moves by the shift itself. Judge by within-shooter hit share, and read the effect
+  in clients that batch commands (`cmds_pkt` on `net_client:`); one command per packet is unaffected.
+
 ### `ktp_headnode_mask` (default 1) — headnode visibility from a per-node mask
 
 An entity over `MAX_ENT_LEAFS` (48) leaves keeps only a `headnode`, and `SV_CheckVisibility` used to
