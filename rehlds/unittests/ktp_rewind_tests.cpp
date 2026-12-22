@@ -864,7 +864,7 @@ TEST(PerCommandComposesWithTheOtherCvars, KtpRewind, 1000)
 	PC_Cmd(&cmds[0], 40, IN_ATTACK);
 	PC_Cmd(&cmds[1], 40, IN_ATTACK);
 	{
-		// The shift is spent inside sv_maxunlag, so a forged msec cannot buy extra rewind.
+		// The shift is spent inside sv_maxunlag, so it cannot take a shot past it.
 		KtpPerCommandFixture f;
 		sv_unlag_percmd.value = 1.0f;
 		f.cl->latency = 0.28f;

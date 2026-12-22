@@ -873,7 +873,7 @@ replays do not. Commands holding no attack button keep the packet's rewind rathe
 is closed, so "this command cannot trace" is not provable, and the fallback is what they get today.
 
 - Ages are integer ms on purpose: a float age compared unequal to itself under x87 and re-ran the rewind.
-- The age goes in BEFORE the `sv_maxunlag` clamp. `msec` is client-supplied; after the clamp it would be free rewind.
+- The age goes in BEFORE the `sv_maxunlag` clamp, so the shift cannot take a shot past `sv_maxunlag`. Keep it there.
 - **It corrects commands relative to each other, not the packet's anchor.** `SV_ExecuteClientMessage`
   takes `next_messageinterval` off the raw round trip, so with `sv_unlagsamples 1` the newest command is
   judged at `senttime(acked) + next_messageinterval - interp`, whenever in the

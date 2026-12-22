@@ -20,7 +20,7 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
   command holding neither button keeps the packet's rewind, which is what it gets today, so a
   packet with nobody firing still costs one rewind, and a firing one at most one per command.
   Every move restores the true positions first. The shift is added to the latency
-  before the 1.5 s cap and `sv_maxunlag`, so a client cannot buy rewind with a forged `msec`; at
+  before the 1.5 s cap and `sv_maxunlag`, so the shift cannot take a shot past `sv_maxunlag`; at
   the ceiling there is nothing left to shift. It composes with `sv_unlagpush`, `sv_unlagsamples`
   and `sv_unlag_estimator`. With `0` the packet takes one `SV_SetupMove` and one `SV_RestoreMove`
   with a shift of 0, as before.

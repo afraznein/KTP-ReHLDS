@@ -1473,7 +1473,7 @@ void SV_SetupMove(client_t *_host_client, int cmd_age_ms, bool packet_start)
 		truepositions[i].oldabsmax[2] = cl->edict->v.absmax[2];
 	}
 
-	// Added before the ceilings: msec is the client's word, so sv_maxunlag must bound it.
+	// Added before the ceilings, so the shift cannot take a shot past sv_maxunlag.
 	float clientLatency = _host_client->latency + cmd_age_ms / 1000.0f;
 	if (clientLatency > 1.5)
 	{
