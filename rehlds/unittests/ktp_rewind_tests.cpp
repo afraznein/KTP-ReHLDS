@@ -8,7 +8,7 @@ void* EXT_FUNC Rehlds_GetPluginApi(const char *name);
 
 extern bool g_ktp_profiling_enabled;
 
-static client_t s_rw_clients[2];
+static client_t s_rw_clients[3];
 static client_frame_t s_rw_frames[MULTIPLAYER_BACKUP];
 static int s_rw_allow = 1;
 
@@ -459,12 +459,53 @@ struct pc_seen_t
 	float pm_x;           // where player movement collides with the target
 };
 
-static edict_t s_pc_edicts[3];
+static edict_t s_pc_edicts[4];
 static pc_seen_t s_pc_seen[128];
 static int s_pc_ran;
 static int s_pc_links;
-static int s_pc_drop_shooter_at;
+static int s_pc_deactivate_shooter_at;
 static int s_pc_move_target_at;
+static entity_state_t s_pc_pair[MULTIPLAYER_BACKUP][2];
+
+enum pc_callback_t
+{
+	PC_IN_NONE,
+	PC_IN_CMDSTART,
+	PC_IN_PRETHINK,
+	PC_IN_THINK,
+	PC_IN_PMMOVE,
+	PC_IN_TOUCH,
+	PC_IN_POSTTHINK,
+	PC_IN_CMDEND,
+	PC_IN_COUNT
+};
+
+// The callback, and the command it belongs to, that acts on the client being run.
+static pc_callback_t s_pc_act_in;
+static int s_pc_act_at;
+static void (*s_pc_act)(void);
+static int s_pc_acted;
+static int s_pc_started;
+static int s_pc_after_drop;
+
+static void PC_Act(pc_callback_t where)
+{
+	if (!host_client->edict && where != PC_IN_CMDEND)
+		s_pc_after_drop++;
+
+	if (where != s_pc_act_in || s_pc_ran != s_pc_act_at || s_pc_acted)
+		return;
+
+	s_pc_acted++;
+	s_pc_act();
+}
+
+static void PC_Drop(void) { SV_DropClient(host_client, FALSE, "test"); }
+static void PC_LwOff(void) { host_client->lw = FALSE; }
+static void PC_LcOff(void) { host_client->lc = FALSE; }
+static void PC_Deactivate(void) { host_client->active = FALSE; }
+static void PC_UnlagOff(void) { sv_unlag.value = 0.0f; }
+static void PC_Disallow(void) { s_rw_allow = 0; }
 
 static void PC_SetAbsBox(edict_t *e)
 {
@@ -484,18 +525,33 @@ static void PC_CmdStart(const edict_t *, const usercmd_t *cmd, unsigned int)
 	s->sample_ms = g_ktp_rewind.sample.depth_ms;
 	s->flags = g_ktp_rewind.sample.flags;
 	s->buttons = cmd->buttons;
+	s_pc_started++;
+	// Due after PreThink too, so a think that should have been skipped shows.
+	if (s_pc_act_in == PC_IN_THINK || s_pc_act_in == PC_IN_PRETHINK)
+		sv_player->v.nextthink = 0.001f;
+	PC_Act(PC_IN_CMDSTART);
 }
 
 static void PC_PMMove(struct playermove_s *pm, qboolean)
 {
 	s_pc_seen[s_pc_ran].pm_x = pm->numphysent > 1 ? pm->physents[1].origin[0] : -9999.0f;
 	pm->onground = -1;
+	pm->numtouch = 0;
+	if (s_pc_act_in == PC_IN_TOUCH)
+	{
+		Q_memset(pm->touchindex, 0, sizeof(pm->touchindex[0]) * 2);
+		pm->touchindex[0].ent = 1;
+		pm->touchindex[1].ent = 1;
+		pm->numtouch = 2;
+	}
+	PC_Act(PC_IN_PMMOVE);
 }
 
 static void PC_CmdEnd(const edict_t *)
 {
-	if (s_pc_ran == s_pc_drop_shooter_at)
+	if (s_pc_ran == s_pc_deactivate_shooter_at)
 		host_client->active = FALSE;
+	PC_Act(PC_IN_CMDEND);
 	if (s_pc_ran == s_pc_move_target_at)
 	{
 		s_pc_edicts[1].v.origin[0] = 200.0f;
@@ -504,7 +560,11 @@ static void PC_CmdEnd(const edict_t *)
 	s_pc_ran++;
 }
 
-static void PC_Think(edict_t *) {}
+static void PC_PreThink(edict_t *) { PC_Act(PC_IN_PRETHINK); }
+static void PC_Think(edict_t *) { PC_Act(PC_IN_THINK); }
+static void PC_PostThink(edict_t *) { PC_Act(PC_IN_POSTTHINK); }
+static void PC_Touch(edict_t *, edict_t *) { PC_Act(PC_IN_TOUCH); }
+static void PC_ClientDisconnect(edict_t *) {}
 
 static void PC_Field(delta_description_t *f, const char *name, int type, int offset, int size, int bits)
 {
@@ -536,7 +596,7 @@ public:
 		m_sv_delta = g_sv_delta;
 
 		m_limit = g_psvs.maxclientslimit;
-		g_psvs.maxclientslimit = 2;
+		g_psvs.maxclientslimit = 3;
 		Rehlds_Interfaces_InitClients();
 
 		Q_memset(s_pc_edicts, 0, sizeof(s_pc_edicts));
@@ -549,15 +609,22 @@ public:
 		g_psv.edicts = s_pc_edicts;
 		m_num_edicts = g_psv.num_edicts;
 		g_psv.num_edicts = 3;
+		m_max_edicts = g_psv.max_edicts;
+		g_psv.max_edicts = 4;
 		g_psv.worldmodel = &m_model;
 		g_psv.active = TRUE;
 		g_psv.paused = FALSE;
+		m_time = g_psv.time;
+		g_psv.time = 10.0;
 		gEntityInterface.pfnSetAbsBox = &PC_SetAbsBox;
 		gEntityInterface.pfnCmdStart = &PC_CmdStart;
 		gEntityInterface.pfnCmdEnd = &PC_CmdEnd;
 		gEntityInterface.pfnPM_Move = &PC_PMMove;
-		gEntityInterface.pfnPlayerPreThink = &PC_Think;
-		gEntityInterface.pfnPlayerPostThink = &PC_Think;
+		gEntityInterface.pfnPlayerPreThink = &PC_PreThink;
+		gEntityInterface.pfnThink = &PC_Think;
+		gEntityInterface.pfnTouch = &PC_Touch;
+		gEntityInterface.pfnPlayerPostThink = &PC_PostThink;
+		gEntityInterface.pfnClientDisconnect = &PC_ClientDisconnect;
 		SV_ClearWorld();
 
 		target = &s_rw_clients[0];
@@ -609,8 +676,64 @@ public:
 #ifdef REHLDS_JIT
 		g_DeltaJitRegistry.CreateAndRegisterDeltaJIT(&m_delta);
 #endif
-		s_pc_drop_shooter_at = -1;
+		s_pc_deactivate_shooter_at = -1;
 		s_pc_move_target_at = -1;
+		ActAt(PC_IN_NONE, -1, NULL);
+	}
+
+	void ActAt(pc_callback_t where, int command, void (*act)(void))
+	{
+		s_pc_act_in = where;
+		s_pc_act_at = command;
+		s_pc_act = act;
+		s_pc_acted = 0;
+	}
+
+	// Everything the real SV_DropClient touches, and a second player to be rewound.
+	void ReadyToDrop()
+	{
+		g_psvs.maxclients = 3;
+		g_psv.num_edicts = 4;
+
+		second = &s_rw_clients[2];
+		second->active = TRUE;
+		second->edict = &s_pc_edicts[3];
+		second->edict->v = target->edict->v;
+		second->edict->v.origin[1] = -PC_TRUE_Y;
+		SV_LinkEdict(second->edict, FALSE);
+
+		for (int i = 0; i < SV_UPDATE_BACKUP; i++)
+		{
+			client_frame_t *f = &cl->frames[SV_UPDATE_MASK & (cl->netchan.outgoing_sequence + ~i)];
+			s_pc_pair[i][0] = f->entities.entities[0];
+			s_pc_pair[i][1] = f->entities.entities[0];
+			s_pc_pair[i][1].number = 3;
+			s_pc_pair[i][1].origin[1] = -PC_TRUE_Y;
+			f->entities.entities = s_pc_pair[i];
+			f->entities.num_entities = 2;
+		}
+
+		for (int i = 0; i < 3; i++)
+		{
+			netchan_t *chan = &s_rw_clients[i].netchan;
+			chan->message.data = chan->message_buf;
+			chan->message.maxsize = sizeof(chan->message_buf);
+			chan->message.flags = SIZEBUF_ALLOW_OVERFLOW;
+			chan->remote_address.type = NA_LOOPBACK;
+			chan->connect_time = realtime;
+		}
+
+		cl->spawned = TRUE;
+		cl->edict->v.solid = SOLID_SLIDEBOX;
+		cl->edict->v.flags = FL_CLIENT;
+	}
+
+	void CheckBothRestored(const char *what)
+	{
+		CheckRestored(what);
+		DOUBLES_EQUAL(what, 0.0, second->edict->v.origin[0], 0.0);
+		DOUBLES_EQUAL(what, -PC_TRUE_Y, second->edict->v.origin[1], 0.0);
+		DOUBLES_EQUAL(what, -16.0, second->edict->v.absmin[0], 0.0);
 	}
 
 	~KtpPerCommandFixture()
@@ -629,10 +752,12 @@ public:
 		host_client = m_host_client;
 		gEntityInterface = m_funcs;
 		g_psv.paused = m_paused;
+		g_psv.time = m_time;
 		g_psv.active = m_active;
 		g_psv.worldmodel = m_world;
 		g_psv.edicts = m_edicts;
 		g_psv.num_edicts = m_num_edicts;
+		g_psv.max_edicts = m_max_edicts;
 		Rehlds_Interfaces_FreeClients();
 		g_psvs.maxclientslimit = m_limit;
 		Q_memset(truepositions, 0, sizeof(truepositions));
@@ -671,6 +796,8 @@ public:
 		COM_Munge(&m_buf[2], len, seq);
 
 		s_pc_ran = 0;
+		s_pc_started = 0;
+		s_pc_after_drop = 0;
 		s_pc_links = 0;
 		Q_memset(s_pc_seen, 0, sizeof(s_pc_seen));
 		msg_readcount = 0;
@@ -691,14 +818,17 @@ public:
 	}
 
 	client_t *target;
+	client_t *second;
 
 private:
 	edict_t *m_edicts;
 	int m_num_edicts;
+	int m_max_edicts;
 	int m_limit;
 	model_t *m_world;
 	qboolean m_active;
 	qboolean m_paused;
+	double m_time;
 	DLL_FUNCTIONS m_funcs;
 	client_t *m_host_client;
 	edict_t *m_sv_player;
@@ -942,15 +1072,127 @@ TEST(PerCommandKeepsTheTruePositions, KtpRewind, 1000)
 		DOUBLES_EQUAL("teleport undone", 200.0, f.target->edict->v.origin[0], 0.0);
 	}
 	{
-		// A shooter gone mid-packet: no second rewind over positions that were not restored.
+		// A shooter no longer active mid-packet: not rewound again, and the one rewind undone.
 		KtpPerCommandFixture f;
 		sv_unlag_percmd.value = 1.0f;
-		s_pc_drop_shooter_at = 0;
+		s_pc_deactivate_shooter_at = 0;
 		f.Packet(cmds, 3, 0, 0);
-		LONGS_EQUAL("rewound again for a gone shooter", 1, s_pc_links);
-		CHECK("the open rewind was thrown away", truepositions[0].active && truepositions[0].needrelink);
-		DOUBLES_EQUAL("true position lost", PC_TRUE_Y, truepositions[0].oldorg[1], 0.0);
+		LONGS_EQUAL("one rewind, one restore", 2, s_pc_links);
+		f.CheckRestored("inactive shooter");
 	}
+}
+
+static void PC_CheckDrop(pc_callback_t where, int command, int percmd, int lost)
+{
+	KtpPerCommandFixture f;
+	f.ReadyToDrop();
+	sv_unlag_percmd.value = (float)percmd;
+	usercmd_t cmds[8];
+	for (int i = 0; i < 4; i++)
+		PC_Cmd(&cmds[i], 5, IN_ATTACK);
+	f.ActAt(where, command, &PC_Drop);
+	f.Packet(cmds, 3, 1, lost);
+
+	LONGS_EQUAL("control: the client was not dropped", 1, s_pc_acted);
+	CHECK("control: the drop left an edict", !f.cl->edict && !f.cl->connected);
+	CHECK("control: nothing was rewound", s_pc_seen[0].depth_ms >= PC_BASE_MS - 1.0f);
+	LONGS_EQUAL("commands started", command + 1, s_pc_started);
+	LONGS_EQUAL("commands ended", command + 1, s_pc_ran);
+	LONGS_EQUAL("callbacks for a dropped client", 0, s_pc_after_drop);
+	CHECK("a dropped client's flags came back", !(s_pc_edicts[2].v.flags & FL_CLIENT));
+	f.CheckBothRestored("drop");
+}
+
+TEST(DropInTheLastCommandRestoresTargets, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	for (int percmd = 0; percmd <= 1; percmd++)
+		PC_CheckDrop(PC_IN_CMDEND, 2, percmd, 0);
+}
+
+TEST(DropInAnEarlierCommandStopsThePacket, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	for (int percmd = 0; percmd <= 1; percmd++)
+	{
+		PC_CheckDrop(PC_IN_CMDEND, 0, percmd, 0);
+		PC_CheckDrop(PC_IN_CMDEND, 1, percmd, 0);
+		// Two replays of the previous command and a recovered backup run first.
+		for (int command = 0; command < 5; command++)
+			PC_CheckDrop(PC_IN_CMDEND, command, percmd, 3);
+	}
+}
+
+TEST(DropInsideACommandEndsIt, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	for (int percmd = 0; percmd <= 1; percmd++)
+	for (int where = PC_IN_CMDSTART; where < PC_IN_CMDEND; where++)
+	for (int command = 0; command < 3; command++)
+		PC_CheckDrop((pc_callback_t)where, command, percmd, 0);
+}
+
+TEST(DropInHalfOfASplitCommand, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	for (int half = 0; half < 2; half++)
+	{
+		KtpPerCommandFixture f;
+		f.ReadyToDrop();
+		usercmd_t cmd;
+		PC_Cmd(&cmd, 80, IN_ATTACK);
+		f.ActAt(PC_IN_POSTTHINK, half, &PC_Drop);
+		f.Packet(&cmd, 1, 0, 0);
+		LONGS_EQUAL("halves started", half + 1, s_pc_started);
+		LONGS_EQUAL("halves ended", half + 1, s_pc_ran);
+		f.CheckBothRestored("split drop");
+	}
+}
+
+TEST(CompensationTurnedOffMidPacketStillRestores, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	static void (*const changes[])(void) = { &PC_LwOff, &PC_LcOff, &PC_Deactivate, &PC_UnlagOff, &PC_Disallow };
+	usercmd_t cmds[8];
+	for (int i = 0; i < 3; i++)
+		PC_Cmd(&cmds[i], 5, IN_ATTACK);
+
+	for (int percmd = 0; percmd <= 1; percmd++)
+	for (size_t c = 0; c < sizeof(changes) / sizeof(changes[0]); c++)
+	for (int command = 0; command < 3; command++)
+	{
+		KtpPerCommandFixture f;
+		f.ReadyToDrop();
+		sv_unlag_percmd.value = (float)percmd;
+		f.ActAt(PC_IN_POSTTHINK, command, changes[c]);
+		f.Packet(cmds, 3, 0, 0);
+		LONGS_EQUAL("control: nothing changed", 1, s_pc_acted);
+		LONGS_EQUAL("commands run", 3, s_pc_ran);
+		f.CheckBothRestored("turned off");
+	}
+}
+
+// The restore must belong to this packet's setup: a drop clears fakeclient, which is what
+// said there was no setup.
+TEST(DroppedFakeClientLeavesTargetsAlone, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	KtpPerCommandFixture f;
+	f.ReadyToDrop();
+	usercmd_t cmd;
+	PC_Cmd(&cmd, 5, IN_ATTACK);
+	f.Packet(&cmd, 1, 0, 0);
+	f.CheckBothRestored("first packet");
+	CHECK("control: no old record left", truepositions[0].needrelink);
+
+	const float x = truepositions[0].initial_correction_org[0];
+	f.target->edict->v.origin[0] = x;
+	SV_LinkEdict(f.target->edict, FALSE);
+	f.cl->fakeclient = TRUE;
+	f.ActAt(PC_IN_CMDEND, 0, &PC_Drop);
+	f.Packet(&cmd, 1, 0, 0);
+	LONGS_EQUAL("control: the client was not dropped", 1, s_pc_acted);
+	DOUBLES_EQUAL("moved by an old packet's record", x, f.target->edict->v.origin[0], 0.0);
 }
 
 TEST(PerCommandCountsPacketSamplesOnce, KtpRewind, 1000)

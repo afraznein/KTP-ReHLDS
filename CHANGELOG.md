@@ -45,6 +45,16 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
 
 ### Fixed
 
+- **A client dropped while its own move packet is being processed no longer leaves the packet half
+  finished.** `SV_RestoreMove` asked about the shooter, `sv_unlag` and `pfnAllowLagCompensation`
+  again before restoring, so a change to any of them mid-packet left the other players at their
+  rewound positions. It now restores whatever this packet moved. `SV_RunCmd` checks after each game
+  callback whether the client is still there: if not, it ends the command with `pfnCmdEnd`, and the
+  rest of the packet's commands do not run. Before, it went on to read the cleared
+  `host_client->edict`. Found by reading; never observed on a server. A packet in which nothing is
+  dropped or switched off runs the same commands against the same positions, with `sv_unlag_percmd`
+  at `0` or `1`; the one difference is that `pfnAllowLagCompensation` is no longer called a second
+  time at the restore.
 - **Entities that span more than 48 BSP leaves no longer walk the world tree on every visibility
   check.** For such an entity `SV_LinkEdict` keeps only a `headnode`, and `SV_CheckVisibility` called
   `CM_HeadnodeVisible`, which walks every node under it per entity, per client, per update; when the
