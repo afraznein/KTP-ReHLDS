@@ -851,6 +851,17 @@ void SV_ForceFullClientsUpdate(void)
 	Netchan_FragSend(&host_client->netchan);
 }
 
+// KTP: any game callback can drop the client whose command is running, which clears its
+// edict. pfnCmdEnd still runs, to undo what pfnCmdStart set up.
+static bool KTP_EndCmdIfDropped()
+{
+	if (host_client->edict)
+		return false;
+
+	gEntityInterface.pfnCmdEnd(sv_player);
+	return true;
+}
+
 void SV_RunCmd(usercmd_t *ucmd, int random_seed)
 {
 	usercmd_t cmd = *ucmd;
@@ -858,6 +869,10 @@ void SV_RunCmd(usercmd_t *ucmd, int random_seed)
 	edict_t *ent;
 	trace_t trace;
 	float frametime;
+
+	// KTP: dropped by an earlier command of this packet, or by the first half of a split one
+	if (!host_client->edict)
+		return;
 
 	if (host_client->ignorecmdtime > realtime)
 	{
@@ -897,6 +912,9 @@ void SV_RunCmd(usercmd_t *ucmd, int random_seed)
 	if (ktp_rc_prof) ktp_rc_t0 = Sys_FloatTime();
 
 	gEntityInterface.pfnCmdStart(sv_player, ucmd, random_seed);
+	if (KTP_EndCmdIfDropped())
+		return;
+
 	frametime = float(ucmd->msec * 0.001);
 	host_client->svtimebase = frametime + host_client->svtimebase;
 	host_client->cmdtime = ucmd->msec / 1000.0 + host_client->cmdtime;
@@ -928,7 +946,12 @@ void SV_RunCmd(usercmd_t *ucmd, int random_seed)
 		sv_player->v.v_angle[2] = ucmd->viewangles[2];
 	}
 	SV_PlayerRunPreThink(sv_player, (float)host_client->svtimebase);
+	if (KTP_EndCmdIfDropped())
+		return;
+
 	SV_PlayerRunThink(sv_player, frametime, host_client->svtimebase);
+	if (KTP_EndCmdIfDropped())
+		return;
 
 	if (ktp_rc_prof) {
 		double now = Sys_FloatTime();
@@ -1045,6 +1068,8 @@ void SV_RunCmd(usercmd_t *ucmd, int random_seed)
 	host_client->movevars = sv_movevars; // always use global movevars as a base
 
 	gEntityInterface.pfnPM_Move(pmove, TRUE);
+	if (KTP_EndCmdIfDropped())
+		return;
 
 	// Determine whether movevars has changed or not
 	if (!host_client->fakeclient && Q_memcmp(&movevars, pmove->movevars, sizeof(movevars)) != 0)
@@ -1145,7 +1170,7 @@ void SV_RunCmd(usercmd_t *ucmd, int random_seed)
 	sv_player->v.vuser4[2] = pmove->vuser4[2];
 
 	SetMinMaxSize(sv_player, player_mins[pmove->usehull], player_maxs[pmove->usehull], 0);
-	if (host_client->edict->v.solid)
+	if (sv_player->v.solid)
 	{
 		SV_LinkEdict(sv_player, TRUE);
 		vec3_t vel;
@@ -1153,7 +1178,7 @@ void SV_RunCmd(usercmd_t *ucmd, int random_seed)
 		vel[0] = sv_player->v.velocity[0];
 		vel[1] = sv_player->v.velocity[1];
 		vel[2] = sv_player->v.velocity[2];
-		for (i = 0; i < pmove->numtouch; ++i)
+		for (i = 0; i < pmove->numtouch && host_client->edict; ++i)
 		{
 			pmtrace_t *tr = &pmove->touchindex[i];
 			ent = EDICT_NUM(pmove->physents[tr->ent].info);
@@ -1166,6 +1191,8 @@ void SV_RunCmd(usercmd_t *ucmd, int random_seed)
 		sv_player->v.velocity[0] = vel[0];
 		sv_player->v.velocity[1] = vel[1];
 		sv_player->v.velocity[2] = vel[2];
+		if (KTP_EndCmdIfDropped())
+			return;
 	}
 
 	gGlobalVariables.time = (float)host_client->svtimebase;
@@ -1771,15 +1798,8 @@ void SV_RestoreMove(client_t *_host_client)
 		return;
 	}
 
-	if (!gEntityInterface.pfnAllowLagCompensation())
-		return;
-
-	if (g_psvs.maxclients <= 1 || sv_unlag.value == 0.0)
-		return;
-
-	if (!_host_client->lw || !_host_client->lc || !_host_client->active)
-		return;
-
+	// KTP: nothing about the shooter or the cvars is asked again here. Any of it can change
+	// while the packet runs, and a target that was moved has to go back regardless.
 	for (int i = 0; i < g_psvs.maxclients; i++)
 	{
 		cli = &g_psvs.clients[i];
@@ -1833,8 +1853,8 @@ void KTP_RewindToAge(client_t *cl, int age_ms, int *current_ms)
 	if (age_ms == *current_ms)
 		return;
 
-	// SV_RestoreMove refuses in these states, and a second setup would then record
-	// rewound positions as the true ones.
+	// SV_SetupMove refuses in these states, so keep the rewind the packet has; the restore
+	// at the end of the packet undoes it.
 	if (!cl->active || !cl->lw || !cl->lc || sv_unlag.value == 0.0f)
 		return;
 
@@ -2115,7 +2135,9 @@ void SV_ParseMove(client_t *pSenderClient)
 
 	// KTP: Setup lag compensation once for the entire packet (not per cmd). With
 	// sv_unlag_percmd on, the loops below move it to each firing command's own time.
-	const bool ktp_percmd = sv_unlag_percmd.value != 0.0f && !host_client->fakeclient;
+	// Latched: a drop clears fakeclient, and a restore without a setup reads an old packet's.
+	const bool ktp_unlag = !host_client->fakeclient;
+	const bool ktp_percmd = sv_unlag_percmd.value != 0.0f && ktp_unlag;
 	int ktp_rewind_age = 0;
 	if (ktp_percmd)
 	{
@@ -2123,7 +2145,7 @@ void SV_ParseMove(client_t *pSenderClient)
 		if (ktp_first >= 0)
 			ktp_rewind_age = KTP_RewindCmdAge(cmds, ktp_first);
 	}
-	if (!host_client->fakeclient)
+	if (ktp_unlag)
 		SV_SetupMove(host_client, ktp_rewind_age);
 
 	// KTP: Counted before the loops below consume net_drop, while lastcmd is
@@ -2164,7 +2186,7 @@ void SV_ParseMove(client_t *pSenderClient)
 	}
 
 	// KTP: Restore lag compensation once after all cmds processed
-	if (!host_client->fakeclient)
+	if (ktp_unlag)
 		SV_RestoreMove(host_client);
 
 	// KTP: Log if SV_ParseMove total > 1ms (with CPU time + sub-phase breakdown)
