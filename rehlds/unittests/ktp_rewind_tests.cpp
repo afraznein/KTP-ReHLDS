@@ -473,6 +473,7 @@ enum pc_callback_t
 	PC_IN_CMDSTART,
 	PC_IN_PRETHINK,
 	PC_IN_THINK,
+	PC_IN_PHYSENT,
 	PC_IN_PMMOVE,
 	PC_IN_TOUCH,
 	PC_IN_POSTTHINK,
@@ -487,6 +488,12 @@ static void (*s_pc_act)(void);
 static int s_pc_acted;
 static int s_pc_started;
 static int s_pc_after_drop;
+static bool s_pc_physent_before_player;
+static bool s_pc_play_sounds;
+static int s_pc_sounds;
+static int s_pc_sounds_not_from_player;
+// Bytes one sound added to each client.
+static int s_pc_sound_bytes[3];
 
 static void PC_Act(pc_callback_t where)
 {
@@ -518,6 +525,33 @@ static void PC_SetAbsBox(edict_t *e)
 		s_pc_links++;
 }
 
+static bool PC_AllowPhysent(IRehldsHook_SV_AllowPhysent *chain, edict_t *check, edict_t *player)
+{
+	// Called once per linked entity, so the rest of the walk still comes here after a drop.
+	if (!s_pc_acted && (!s_pc_physent_before_player || check->area.next == &player->area))
+		PC_Act(PC_IN_PHYSENT);
+	return chain->callNext(check, player);
+}
+
+static void PC_StartSound(IRehldsHook_SV_StartSound *chain, int recipients, edict_t *entity, int channel,
+	const char *sample, int volume, float attenuation, int flags, int pitch)
+{
+	s_pc_sounds++;
+	if (entity != &s_pc_edicts[2])
+	{
+		// Not passed on: the engine reads the entity.
+		s_pc_sounds_not_from_player++;
+		return;
+	}
+
+	int before[3];
+	for (int i = 0; i < 3; i++)
+		before[i] = s_rw_clients[i].netchan.message.cursize;
+	chain->callNext(recipients, entity, channel, sample, volume, attenuation, flags, pitch);
+	for (int i = 0; i < 3; i++)
+		s_pc_sound_bytes[i] = s_rw_clients[i].netchan.message.cursize - before[i];
+}
+
 static void PC_CmdStart(const edict_t *, const usercmd_t *cmd, unsigned int)
 {
 	pc_seen_t *s = &s_pc_seen[s_pc_ran];
@@ -545,6 +579,8 @@ static void PC_PMMove(struct playermove_s *pm, qboolean)
 		pm->numtouch = 2;
 	}
 	PC_Act(PC_IN_PMMOVE);
+	if (s_pc_play_sounds)
+		pm->PM_PlaySound(CHAN_STATIC, "!1", 1.0f, ATTN_NORM, 0, PITCH_NORM);
 }
 
 static void PC_CmdEnd(const edict_t *)
@@ -564,7 +600,13 @@ static void PC_PreThink(edict_t *) { PC_Act(PC_IN_PRETHINK); }
 static void PC_Think(edict_t *) { PC_Act(PC_IN_THINK); }
 static void PC_PostThink(edict_t *) { PC_Act(PC_IN_POSTTHINK); }
 static void PC_Touch(edict_t *, edict_t *) { PC_Act(PC_IN_TOUCH); }
-static void PC_ClientDisconnect(edict_t *) {}
+
+// As the SDK's ClientDisconnect does: relinking a non-solid entity leaves it unlinked.
+static void PC_ClientDisconnect(edict_t *e)
+{
+	e->v.solid = SOLID_NOT;
+	SV_LinkEdict(e, FALSE);
+}
 
 static void PC_Field(delta_description_t *f, const char *name, int type, int offset, int size, int bits)
 {
@@ -594,6 +636,7 @@ public:
 		m_message = net_message;
 		m_net_drop = net_drop;
 		m_sv_delta = g_sv_delta;
+		m_multicast = g_psv.multicast;
 
 		m_limit = g_psvs.maxclientslimit;
 		g_psvs.maxclientslimit = 3;
@@ -626,6 +669,10 @@ public:
 		gEntityInterface.pfnPlayerPostThink = &PC_PostThink;
 		gEntityInterface.pfnClientDisconnect = &PC_ClientDisconnect;
 		SV_ClearWorld();
+		s_pc_play_sounds = false;
+		s_pc_physent_before_player = false;
+		g_RehldsHookchains.m_SV_AllowPhysent.registerHook(&PC_AllowPhysent, HC_PRIORITY_DEFAULT);
+		g_RehldsHookchains.m_SV_StartSound.registerHook(&PC_StartSound, HC_PRIORITY_DEFAULT);
 
 		target = &s_rw_clients[0];
 		target->active = TRUE;
@@ -723,6 +770,16 @@ public:
 			chan->connect_time = realtime;
 		}
 
+		// One leaf for the whole map, which is what a sound looks its listeners up in.
+		Q_memset(&m_leaf, 0, sizeof(m_leaf));
+		m_leaf.contents = CONTENTS_EMPTY;
+		m_model.leafs = &m_leaf;
+		m_model.nodes = (mnode_t *)&m_leaf;
+		g_psv.multicast.data = g_psv.multicast_buf;
+		g_psv.multicast.maxsize = sizeof(g_psv.multicast_buf);
+		g_psv.multicast.cursize = 0;
+		s_pc_play_sounds = true;
+
 		cl->spawned = TRUE;
 		cl->edict->v.solid = SOLID_SLIDEBOX;
 		cl->edict->v.flags = FL_CLIENT;
@@ -738,6 +795,9 @@ public:
 
 	~KtpPerCommandFixture()
 	{
+		g_RehldsHookchains.m_SV_StartSound.unregisterHook(&PC_StartSound);
+		g_RehldsHookchains.m_SV_AllowPhysent.unregisterHook(&PC_AllowPhysent);
+		g_psv.multicast = m_multicast;
 #ifdef REHLDS_JIT
 		g_DeltaJitRegistry.Cleanup();
 #endif
@@ -798,6 +858,8 @@ public:
 		s_pc_ran = 0;
 		s_pc_started = 0;
 		s_pc_after_drop = 0;
+		s_pc_sounds = 0;
+		s_pc_sounds_not_from_player = 0;
 		s_pc_links = 0;
 		Q_memset(s_pc_seen, 0, sizeof(s_pc_seen));
 		msg_readcount = 0;
@@ -837,6 +899,8 @@ private:
 	int m_net_drop;
 	delta_info_t *m_sv_delta;
 	delta_t *m_usercmd_delta;
+	sizebuf_t m_multicast;
+	mleaf_t m_leaf;
 	model_t m_model;
 	entity_state_t m_states[MULTIPLAYER_BACKUP];
 	delta_description_t m_fields[3];
@@ -1130,6 +1194,67 @@ TEST(DropInsideACommandEndsIt, KtpRewind, 1000)
 	for (int where = PC_IN_CMDSTART; where < PC_IN_CMDEND; where++)
 	for (int command = 0; command < 3; command++)
 		PC_CheckDrop((pc_callback_t)where, command, percmd, 0);
+}
+
+// A hook on one movement sound drops the player and the game's move code plays another.
+TEST(MovementSoundAfterADropStillNamesThePlayer, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	usercmd_t cmds[8];
+	for (int i = 0; i < 3; i++)
+		PC_Cmd(&cmds[i], 5, IN_ATTACK);
+
+	for (int drop = 0; drop <= 1; drop++)
+	{
+		KtpPerCommandFixture f;
+		f.ReadyToDrop();
+		if (drop)
+			f.ActAt(PC_IN_PMMOVE, 1, &PC_Drop);
+		f.Packet(cmds, 3, 0, 0);
+		LONGS_EQUAL("control: the client was not dropped", drop, s_pc_acted);
+		LONGS_EQUAL("one sound per move", drop ? 2 : 3, s_pc_sounds);
+		LONGS_EQUAL("a sound from something else", 0, s_pc_sounds_not_from_player);
+		CHECK("the other players did not get it", s_pc_sound_bytes[0] > 0 && s_pc_sound_bytes[2] > 0);
+		LONGS_EQUAL("the player got their own sound", 0, s_pc_sound_bytes[1]);
+		f.CheckBothRestored("sound");
+	}
+}
+
+// Dropped while the move's collision list is built: the game's move code never runs.
+TEST(DropWhileListingPhysentsSkipsTheMove, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	KtpPerCommandFixture f;
+	f.ReadyToDrop();
+	usercmd_t cmd;
+	PC_Cmd(&cmd, 5, IN_ATTACK);
+	f.ActAt(PC_IN_PHYSENT, 0, &PC_Drop);
+	f.Packet(&cmd, 1, 0, 0);
+	LONGS_EQUAL("control: the client was not dropped", 1, s_pc_acted);
+	LONGS_EQUAL("the move ran", 0, s_pc_sounds);
+	LONGS_EQUAL("the command was ended", 1, s_pc_ran);
+	f.CheckBothRestored("physent drop");
+}
+
+// The walk has already saved the player as the next entity when the hook drops them.
+TEST(DropOfTheNextPhysentStopsTheWalk, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	KtpPerCommandFixture f;
+	f.ReadyToDrop();
+	// No rewind, which would relink the others behind the player.
+	sv_unlag.value = 0.0f;
+	f.cl->edict->v.origin[1] = -PC_TRUE_Y;
+	SV_LinkEdict(f.cl->edict, FALSE);
+	usercmd_t cmd;
+	PC_Cmd(&cmd, 5, IN_ATTACK);
+	s_pc_physent_before_player = true;
+	f.ActAt(PC_IN_PHYSENT, 0, &PC_Drop);
+	f.Packet(&cmd, 1, 0, 0);
+	LONGS_EQUAL("control: the client was not dropped", 1, s_pc_acted);
+	CHECK("control: the player is still linked", !s_pc_edicts[2].area.next);
+	LONGS_EQUAL("the move ran", 0, s_pc_sounds);
+	LONGS_EQUAL("the command was ended", 1, s_pc_ran);
 }
 
 TEST(DropInHalfOfASplitCommand, KtpRewind, 1000)
