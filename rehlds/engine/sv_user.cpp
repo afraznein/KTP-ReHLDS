@@ -1056,6 +1056,8 @@ void SV_RunCmd(usercmd_t *ucmd, int random_seed)
 	pmove->origin[2] = sv_player->v.origin[2];
 
 	SV_AddLinksToPM(sv_areanodes, pmove->origin);
+	if (KTP_EndCmdIfDropped())
+		return;
 
 	pmove->frametime = frametime;
 	pmove->runfuncs = TRUE;

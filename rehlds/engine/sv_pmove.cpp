@@ -35,7 +35,8 @@ void EXT_FUNC PM_SV_PlaybackEventFull(int flags, int clientindex, unsigned short
 
 void EXT_FUNC PM_SV_PlaySound(int channel, const char  *sample, float volume, float attenuation, int fFlags, int pitch)
 {
-	SV_StartSound(1, host_client->edict, channel, sample, (int)(volume * 255.0), attenuation, fFlags, pitch);
+	// KTP: a hook on an earlier sound of this move can drop the client, which clears its edict
+	SV_StartSound(1, sv_player, channel, sample, (int)(volume * 255.0), attenuation, fFlags, pitch);
 }
 
 const char * EXT_FUNC PM_SV_TraceTexture(int ground, vec_t *vstart, vec_t *vend)

@@ -55,6 +55,13 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
   dropped or switched off runs the same commands against the same positions, with `sv_unlag_percmd`
   at `0` or `1`; the one difference is that `pfnAllowLagCompensation` is no longer called a second
   time at the restore.
+- **A client dropped inside the movement step of its own command no longer crashes the server.**
+  `PM_SV_PlaySound` passed `host_client->edict` to `SV_StartSound`, which reads it. A drop clears
+  it, so if a hook on one movement sound dropped the client, the next sound in the same
+  `pfnPM_Move` read a null edict. It now passes `sv_player`, the same edict for a client that is
+  still connected. `SV_RunCmd` also checks for a drop after `SV_AddLinksToPM`, which calls the
+  `SV_AllowPhysent` hook once per nearby entity, so `pfnPM_Move` does not run for a client who has
+  gone. Found by reading; never observed on a server.
 - **Entities that span more than 48 BSP leaves no longer walk the world tree on every visibility
   check.** For such an entity `SV_LinkEdict` keeps only a `headnode`, and `SV_CheckVisibility` called
   `CM_HeadnodeVisible`, which walks every node under it per entity, per client, per update; when the
