@@ -59,9 +59,9 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
   `PM_SV_PlaySound` passed `host_client->edict` to `SV_StartSound`, which reads it. A drop clears
   it, so if a hook on one movement sound dropped the client, the next sound in the same
   `pfnPM_Move` read a null edict. It now passes `sv_player`, the same edict for a client that is
-  still connected. `SV_RunCmd` also checks for a drop after `SV_AddLinksToPM`, which calls the
-  `SV_AllowPhysent` hook once per nearby entity, so `pfnPM_Move` does not run for a client who has
-  gone. Found by reading; never observed on a server.
+  still connected. A drop from the `SV_AllowPhysent` hook, which `SV_AddLinksToPM` calls while it
+  walks the linked entities, now ends that walk and the command: the walk could go on through the
+  dropped player's dead link, and `pfnPM_Move` ran for a client who had gone. Found by reading; never observed on a server.
 - **Entities that span more than 48 BSP leaves no longer walk the world tree on every visibility
   check.** For such an entity `SV_LinkEdict` keeps only a `headnode`, and `SV_CheckVisibility` called
   `CM_HeadnodeVisible`, which walks every node under it per entity, per client, per update; when the

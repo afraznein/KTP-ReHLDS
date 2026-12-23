@@ -488,6 +488,7 @@ static void (*s_pc_act)(void);
 static int s_pc_acted;
 static int s_pc_started;
 static int s_pc_after_drop;
+static bool s_pc_physent_before_player;
 static bool s_pc_play_sounds;
 static int s_pc_sounds;
 static int s_pc_sounds_not_from_player;
@@ -527,7 +528,7 @@ static void PC_SetAbsBox(edict_t *e)
 static bool PC_AllowPhysent(IRehldsHook_SV_AllowPhysent *chain, edict_t *check, edict_t *player)
 {
 	// Called once per linked entity, so the rest of the walk still comes here after a drop.
-	if (!s_pc_acted)
+	if (!s_pc_acted && (!s_pc_physent_before_player || check->area.next == &player->area))
 		PC_Act(PC_IN_PHYSENT);
 	return chain->callNext(check, player);
 }
@@ -599,7 +600,13 @@ static void PC_PreThink(edict_t *) { PC_Act(PC_IN_PRETHINK); }
 static void PC_Think(edict_t *) { PC_Act(PC_IN_THINK); }
 static void PC_PostThink(edict_t *) { PC_Act(PC_IN_POSTTHINK); }
 static void PC_Touch(edict_t *, edict_t *) { PC_Act(PC_IN_TOUCH); }
-static void PC_ClientDisconnect(edict_t *) {}
+
+// As the SDK's ClientDisconnect does: relinking a non-solid entity leaves it unlinked.
+static void PC_ClientDisconnect(edict_t *e)
+{
+	e->v.solid = SOLID_NOT;
+	SV_LinkEdict(e, FALSE);
+}
 
 static void PC_Field(delta_description_t *f, const char *name, int type, int offset, int size, int bits)
 {
@@ -663,6 +670,7 @@ public:
 		gEntityInterface.pfnClientDisconnect = &PC_ClientDisconnect;
 		SV_ClearWorld();
 		s_pc_play_sounds = false;
+		s_pc_physent_before_player = false;
 		g_RehldsHookchains.m_SV_AllowPhysent.registerHook(&PC_AllowPhysent, HC_PRIORITY_DEFAULT);
 		g_RehldsHookchains.m_SV_StartSound.registerHook(&PC_StartSound, HC_PRIORITY_DEFAULT);
 
@@ -1226,6 +1234,27 @@ TEST(DropWhileListingPhysentsSkipsTheMove, KtpRewind, 1000)
 	LONGS_EQUAL("the move ran", 0, s_pc_sounds);
 	LONGS_EQUAL("the command was ended", 1, s_pc_ran);
 	f.CheckBothRestored("physent drop");
+}
+
+// The walk has already saved the player as the next entity when the hook drops them.
+TEST(DropOfTheNextPhysentStopsTheWalk, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	KtpPerCommandFixture f;
+	f.ReadyToDrop();
+	// No rewind, which would relink the others behind the player.
+	sv_unlag.value = 0.0f;
+	f.cl->edict->v.origin[1] = -PC_TRUE_Y;
+	SV_LinkEdict(f.cl->edict, FALSE);
+	usercmd_t cmd;
+	PC_Cmd(&cmd, 5, IN_ATTACK);
+	s_pc_physent_before_player = true;
+	f.ActAt(PC_IN_PHYSENT, 0, &PC_Drop);
+	f.Packet(&cmd, 1, 0, 0);
+	LONGS_EQUAL("control: the client was not dropped", 1, s_pc_acted);
+	CHECK("control: the player is still linked", !s_pc_edicts[2].area.next);
+	LONGS_EQUAL("the move ran", 0, s_pc_sounds);
+	LONGS_EQUAL("the command was ended", 1, s_pc_ran);
 }
 
 TEST(DropInHalfOfASplitCommand, KtpRewind, 1000)

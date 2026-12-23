@@ -643,7 +643,14 @@ void SV_AddLinksToPM_(areanode_t *node, float *pmove_mins, float *pmove_maxs)
 			continue;
 
 		// Apply our own custom checks
-		if (!SV_AllowPhysent(check, sv_player)) {
+		const bool allowed = SV_AllowPhysent(check, sv_player);
+
+		// KTP: the hook can drop the moving client, and the game may unlink it then. If it was
+		// the saved next, the walk would follow a dead link.
+		if (!host_client->edict)
+			return;
+
+		if (!allowed) {
 			continue;
 		}
 
