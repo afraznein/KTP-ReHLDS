@@ -489,6 +489,7 @@ static int s_pc_acted;
 static int s_pc_started;
 static int s_pc_after_drop;
 static bool s_pc_physent_before_player;
+static int s_pc_physents;
 static bool s_pc_play_sounds;
 static int s_pc_sounds;
 static int s_pc_sounds_not_from_player;
@@ -527,8 +528,9 @@ static void PC_SetAbsBox(edict_t *e)
 
 static bool PC_AllowPhysent(IRehldsHook_SV_AllowPhysent *chain, edict_t *check, edict_t *player)
 {
-	// Called once per linked entity, so the rest of the walk still comes here after a drop.
-	if (!s_pc_acted && (!s_pc_physent_before_player || check->area.next == &player->area))
+	s_pc_physents++;
+	// After a drop too, so a walk that goes on is counted.
+	if (!host_client->edict || !s_pc_physent_before_player || check->area.next == &player->area)
 		PC_Act(PC_IN_PHYSENT);
 	return chain->callNext(check, player);
 }
@@ -858,6 +860,7 @@ public:
 		s_pc_ran = 0;
 		s_pc_started = 0;
 		s_pc_after_drop = 0;
+		s_pc_physents = 0;
 		s_pc_sounds = 0;
 		s_pc_sounds_not_from_player = 0;
 		s_pc_links = 0;
@@ -1234,6 +1237,25 @@ TEST(DropWhileListingPhysentsSkipsTheMove, KtpRewind, 1000)
 	LONGS_EQUAL("the move ran", 0, s_pc_sounds);
 	LONGS_EQUAL("the command was ended", 1, s_pc_ran);
 	f.CheckBothRestored("physent drop");
+}
+
+// The other players stand in different area nodes, so the walk still has a node to visit.
+TEST(DropInOneAreaNodeSkipsTheRest, KtpRewind, 1000)
+{
+	EngineInitializer engInitGuard;
+	usercmd_t cmd;
+	PC_Cmd(&cmd, 5, IN_ATTACK);
+	for (int drop = 0; drop <= 1; drop++)
+	{
+		KtpPerCommandFixture f;
+		f.ReadyToDrop();
+		if (drop)
+			f.ActAt(PC_IN_PHYSENT, 0, &PC_Drop);
+		f.Packet(&cmd, 1, 0, 0);
+		LONGS_EQUAL("control: the client was not dropped", drop, s_pc_acted);
+		LONGS_EQUAL("entities offered to the hook", drop ? 1 : 2, s_pc_physents);
+		LONGS_EQUAL("callbacks for a dropped client", 0, s_pc_after_drop);
+	}
 }
 
 // The walk has already saved the player as the next entity when the hook drops them.

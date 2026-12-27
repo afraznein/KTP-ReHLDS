@@ -30,19 +30,6 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
   rewind performed, so on an armed server `attempts` can exceed the packet count; the
   `maxunlag` and `shadow` counts are per rewind too, the interp counts stay per packet.
 
-- **Per-shot frame gap, as the named plugin API `ktp_rewind_frame_v1`.** The rewind record now
-  carries `realtime - oldrealtime` of the server frame running the packet, in microseconds, taken
-  in `Host_FilterTime` before `host_frametime`'s 0.25 s clamp. `GetFrameGap(slot, &gap_us)` follows
-  the `ktp_rewind_v1` rules: false unless the record is open and owned by `slot`. It is written on
-  every `SV_SetupMove` exit, so an uncompensated shot has one too. New header
-  `ktp_rewind_frame_api.h`, byte-mirrored into KTPAMXX; `ktp_rewind_v1` is unchanged.
-- **`net:` gains `send_gap_p95=` and `send_gap_p99=`, in microseconds, appended last.** The gap
-  between consecutive datagrams to one client, pooled over clients (proxies excluded), in 10 us
-  bins rounded to the nearest; a gap of 81.91 ms or more lands in the last bin. A client's last send
-  is forgotten at connect and while it is outside the entity-update path, so a map load is not a
-  gap. A late frame delays the send, and the `ack_*`/`arr_*` gaps cannot separate that from the
-  client's packet rate. Profiling-gated like the rest of `net:`.
-
 ### Fixed
 
 - **A client dropped while its own move packet is being processed no longer leaves the packet half
@@ -61,7 +48,31 @@ Along with reverse engineering, a lot of defects and (potential) bugs were found
   `pfnPM_Move` read a null edict. It now passes `sv_player`, the same edict for a client that is
   still connected. A drop from the `SV_AllowPhysent` hook, which `SV_AddLinksToPM` calls while it
   walks the linked entities, now ends that walk and the command: the walk could go on through the
-  dropped player's dead link, and `pfnPM_Move` ran for a client who had gone. Found by reading; never observed on a server.
+  dropped player's dead link, and `pfnPM_Move` ran for a client who had gone. The walk ends in
+  every area node, so the hook is not called again for that client. Found by reading; never observed on a server.
+- **`SV_ParseMove` initialises the move command before use.**
+
+## [KTP-ReHLDS `3.22.0.1156`] - 2026-12-15
+
+Fielded as `3.22.0.1156-dev`, built from `b49578f`.
+
+### Added
+
+- **Per-shot frame gap, as the named plugin API `ktp_rewind_frame_v1`.** The rewind record now
+  carries `realtime - oldrealtime` of the server frame running the packet, in microseconds, taken
+  in `Host_FilterTime` before `host_frametime`'s 0.25 s clamp. `GetFrameGap(slot, &gap_us)` follows
+  the `ktp_rewind_v1` rules: false unless the record is open and owned by `slot`. It is written on
+  every `SV_SetupMove` exit, so an uncompensated shot has one too. New header
+  `ktp_rewind_frame_api.h`, byte-mirrored into KTPAMXX; `ktp_rewind_v1` is unchanged.
+- **`net:` gains `send_gap_p95=` and `send_gap_p99=`, in microseconds, appended last.** The gap
+  between consecutive datagrams to one client, pooled over clients (proxies excluded), in 10 us
+  bins rounded to the nearest; a gap of 81.91 ms or more lands in the last bin. A client's last send
+  is forgotten at connect and while it is outside the entity-update path, so a map load is not a
+  gap. A late frame delays the send, and the `ack_*`/`arr_*` gaps cannot separate that from the
+  client's packet rate. Profiling-gated like the rest of `net:`.
+
+### Fixed
+
 - **Entities that span more than 48 BSP leaves no longer walk the world tree on every visibility
   check.** For such an entity `SV_LinkEdict` keeps only a `headnode`, and `SV_CheckVisibility` called
   `CM_HeadnodeVisible`, which walks every node under it per entity, per client, per update; when the

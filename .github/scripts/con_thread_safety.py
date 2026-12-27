@@ -76,8 +76,7 @@ do rather than leaving you guessing: factoring the four identical drop
 increments into a helper (the rule wants the counter named at the refusal), and
 hoisting the thread check into a named local (there it exits 2 and says the rule
 needs updating rather than the code). Fix the gate in that case, not the code.
-And a red run only blocks a merge once the job is a required status check on
-`main`; until then it informs.
+The job is a required status check on `main`, so a red run blocks a merge.
 
 Matching is fixed-string or a literal compiled regex; no pattern is ever built
 from an argument.

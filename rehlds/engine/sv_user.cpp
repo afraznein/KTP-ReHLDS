@@ -712,6 +712,10 @@ void SV_AddLinksToPM_(areanode_t *node, float *pmove_mins, float *pmove_maxs)
 		if (pmove_maxs[node->axis] > node->dist)
 			SV_AddLinksToPM_(node->children[0], pmove_mins, pmove_maxs);
 
+		// KTP: Dropped in there: the hook must not be asked about a client who has gone.
+		if (!host_client->edict)
+			return;
+
 		if (pmove_mins[node->axis] < node->dist)
 			SV_AddLinksToPM_(node->children[1], pmove_mins, pmove_maxs);
 	}
@@ -2044,6 +2048,9 @@ void SV_ParseMove(client_t *pSenderClient)
 		msg_badread = 1;
 		return;
 	}
+
+	// KTP: Initialise the move command before use.
+	cmds[0] = cmdNull;
 
 	usercmd_t* from = &cmdNull;
 	for (int i = totalcmds - 1; i >= 0; i--)

@@ -82,8 +82,8 @@ confirmed unsynchronized-race bug reachable from ordinary error paths:
   ⚠️ **The reason it exists is that the rule was already written down — 34 lines
   above the loop that broke it — for eighteen builds.** A comment is not a gate.
   ⛔ **And it is not a substitute for the read, because it cannot be:** it
-  judges shape, not control flow, it sees only these four files, and a red
-  blocks nothing until the job is a required status check. If you move this code,
+  judges shape, not control flow, and it sees only these four files. The job is
+  a required status check on `main`, so a red blocks a merge. If you move this code,
   run `--selftest` — it mutates the real sources per assertion and asserts each
   mutation is rejected and each legitimate refactor is not. Two correct
   refactors do red it (factoring the drop increments into a helper; hoisting the
