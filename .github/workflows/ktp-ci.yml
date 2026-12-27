@@ -22,8 +22,7 @@
 #    check that reds instead of a comment that does not. The rule was written
 #    down and broken by the same file pair for eighteen builds; .931 made the
 #    path safe, and this is what keeps it that way. Source-only, no toolchain.
-#    ⚠️ A red here only BLOCKS a merge once this job is a required status check
-#    on `main`, next to the header-drift one; until then it informs.
+#    This job is a required status check on `main`, so a red here blocks a merge.
 #  - engine-unittests: cppunitlite, pinned to debian:11 for the Unittests link.
 #  - appversion-script: runs rehlds/version/appversion.sh in a throwaway repo
 #    through clean, staged, untracked, amended, sibling-branch and shallow states
